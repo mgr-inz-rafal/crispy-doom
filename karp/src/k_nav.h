@@ -1,7 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp navigation: plans the route to the current goal and follows it
-//	(karp/docs/plan.md, 3.4).
+//	Karp navigation: plans the route to the current goal and follows it.
 //
 //	Plain C types only: the console (C++) includes this header.
 //

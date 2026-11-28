@@ -1,7 +1,7 @@
 //
 // DESCRIPTION:
 //	Karp rolling log: the bot's "thought stream" - what it decided and
-//	why, not a per-tic dump (karp/docs/plan.md, 3.8).
+//	why, not a per-tic dump.
 //
 //	Plain C types only: the console (C++) includes this header.
 //

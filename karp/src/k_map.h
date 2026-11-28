@@ -1,7 +1,7 @@
 //
 // DESCRIPTION:
 //	Karp map reader: Karp's own copy of the loaded level's geometry,
-//	rebuilt on every level load (karp/docs/plan.md, 3.2).
+//	rebuilt on every level load.
 //
 //	Plain C types only: the console (C++) includes this header.
 //	Coordinates are map units, y pointing north as in the automap.

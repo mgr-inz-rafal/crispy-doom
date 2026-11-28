@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp threats (karp/docs/plan.md, 7.4): what could hit the player in the
+//	Karp threats: what could hit the player in the
 //	next K_THREAT_TICS tics - the monsters' projectiles in flight, lost
 //	souls charging, the shots monsters are winding up for - and what a way
 //	the player could go would cost in health from them.

@@ -1,4 +1,4 @@
-# Karp: autonomous Doom bot, built into crispy-doom only (see docs/plan.md).
+# Karp: autonomous Doom bot, built into crispy-doom only.
 #
 # Sources are added straight to the crispy-doom executable, so there is no
 # link cycle between the doom static library (which calls the Karp hooks) and

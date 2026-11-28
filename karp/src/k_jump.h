@@ -1,7 +1,7 @@
 //
 // DESCRIPTION:
 //	Karp jumps: straight runs across a gap to a floor the player could not
-//	otherwise get to from the floors in between (karp/docs/plan.md, 3.2.2).
+//	otherwise get to from the floors in between.
 //	Gaps narrower than the player need no speed, since its box always
 //	stands on a floor high enough; wider ones need a running jump. Both are
 //	one thing here: the player's box is moved along a straight line, a tic

@@ -2,8 +2,7 @@
 // DESCRIPTION:
 //	Karp's knowledge of what lines and things do: exit lines, lines that
 //	move other sectors (switches and walk-over lines), keys, the floor that
-//	ends E1M8, and the bosses whose death moves sectors or ends the level
-//	(karp/docs/plan.md, 3.5).
+//	ends E1M8, and the bosses whose death moves sectors or ends the level.
 //
 //	Plain C types only.
 //

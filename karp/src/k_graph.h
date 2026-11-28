@@ -1,8 +1,8 @@
 //
 // DESCRIPTION:
 //	Karp navigation graph: which floor cells border each other, along
-//	which stretch of boundary, and whether the player can cross it
-//	(karp/docs/plan.md, 3.2). Rebuilt on every level load, after the
+//	which stretch of boundary, and whether the player can cross it.
+//	Rebuilt on every level load, after the
 //	cells. Crossings are judged live, from the current sector heights, so
 //	doors and lifts change the graph as they move.
 //

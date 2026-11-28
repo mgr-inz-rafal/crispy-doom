@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp combat (karp/docs/plan.md, 7.2-7.4): what the bot sees - every
+//	Karp combat: what the bot sees - every
 //	monster, and the projectiles in flight - which monster it shoots at,
 //	with which weapon, the aiming and firing, and getting out of the way
 //	of projectiles.
@@ -192,7 +192,7 @@ void K_Combat_Telefrag(int on, double x, double y);
 // Set by the brain while it goes for health with health CRITICAL, or dashes
 // for a weapon or ammo close by, with why ("health CRITICAL, going for
 // health"); NULL when not: no fight is started, one going on is broken off,
-// and the player runs, shooting on the way (plan, 7.4: fleeing).
+// and the player runs, shooting on the way (fleeing).
 void K_Combat_Escape(const char *why);
 
 // Set by the brain while it wants the barrel at (x, y) out of the way: shot

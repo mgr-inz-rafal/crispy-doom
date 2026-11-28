@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp areas (karp/docs/plan.md, 7.8: C2): the level cut into room-like
+//	Karp areas: the level cut into room-like
 //	areas - rooms split at doors, lifts, teleporters and narrow openings,
 //	large open spaces cut into pieces of bounded size - and, live, how
 //	dangerous each is: the monsters inside it, and those that could hit

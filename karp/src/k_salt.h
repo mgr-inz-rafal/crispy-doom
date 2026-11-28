@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp salt (karp/docs/plan.md, follow-up 17): -karpsalt [seed] makes
+//	Karp salt: -karpsalt [seed] makes
 //	runs differ, so a run is not taken for a demo played back.
 //
 //	Plain C types only.

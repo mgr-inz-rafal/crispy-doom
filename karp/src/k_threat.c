@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp threats (karp/docs/plan.md, 7.4).
+//	Karp threats.
 //
 //	Projectiles fly straight at a steady speed, so where each will be is
 //	known; each flies until the first wall on its way, found with sight

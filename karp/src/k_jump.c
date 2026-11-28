@@ -1,7 +1,7 @@
 //
 // DESCRIPTION:
 //	Karp jumps (k_jump.h). The run is the engine's movement, replayed on
-//	Karp's own data so nothing in the game is touched (plan.md, 2.4):
+//	Karp's own data so nothing in the game is touched:
 //	P_MovePlayer's thrust, P_XYMovement's moves in halves and friction,
 //	P_ZMovement's gravity, P_TryMove's checks, with P_CheckPosition's floor
 //	and ceiling under the box from the lines it straddles, and P_SlideMove

@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp overlay (-karpoverlay; karp/docs/plan.md, 3.12): for showing the
+//	Karp overlay (-karpoverlay): for showing the
 //	bot to an audience, the Karp logo at the top of the game's picture and
 //	under it a line saying what the bot is about.
 //

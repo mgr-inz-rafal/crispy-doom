@@ -16,7 +16,7 @@
 //	power-up and weapon it would, however little it gives (EXPLORE_WORTH).
 //
 //	The worth, weighted by need, becomes how far out of its way the player
-//	may go for the item (plan, 7.5), and the more an item is worth, the
+//	may go for the item, and the more an item is worth, the
 //	more each point pays for: a step aside for a clip, a long walk for blue
 //	armour, a soulsphere or a first chaingun (the user, Doom II MAP03).
 //	Health weighs more when LOW - the lower, the more - and pays for any

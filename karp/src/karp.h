@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp - autonomous single-player bot (karp/docs/plan.md).
+//	Karp - autonomous single-player bot.
 //
 //	The only Karp header the engine includes. Every hook is a no-op
 //	unless -autoplay or -karpconsole was given.

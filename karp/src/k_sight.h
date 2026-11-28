@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp sight checks (karp/docs/plan.md, 7.2): whether a straight line
+//	Karp sight checks: whether a straight line
 //	between two points is unobstructed, decided as P_CheckSight decides
 //	it, without its side effects.
 //

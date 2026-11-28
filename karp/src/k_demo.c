@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp demo mode (karp/docs/plan.md, 3.11; the user: Karp playing Doom on
+//	Karp demo mode (the user: Karp playing Doom on
 //	a PC at an exhibition, 24 hours a day). With -karpdemo the bot plays on
 //	by itself:
 //

@@ -2,7 +2,7 @@
 // DESCRIPTION:
 //	Karp Console: a second SDL window running Dear ImGui. Status line on
 //	top, map canvas and side tabs in the middle, rolling log at the
-//	bottom (karp/docs/plan.md, 3.7).
+//	bottom.
 //
 //	Talks only to Karp's public headers, never to engine headers.
 //

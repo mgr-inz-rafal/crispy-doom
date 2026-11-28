@@ -158,7 +158,7 @@
 #define PLAYER_HEIGHT 56.0
 #define STEP_UP 24.0
 
-// A barrel in the way (plan, 7.3) goes off with its chain: the barrels under
+// A barrel in the way goes off with its chain: the barrels under
 // BARREL_CHAIN apart that see each other, up to MAX_CHAIN. Any of them may be
 // the one shot (the user: MAP23's are placed so that shooting the one in
 // the way hurts; the user shot one on a ledge from outside the yellow door,
@@ -218,7 +218,7 @@ static const double barrel_rings[] = { 192.0, 256.0, 320.0 };
 
 static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 
-// Items worth a detour (k_items.h, plan 7.5) are looked for every
+// Items worth a detour (k_items.h) are looked for every
 // ITEM_CHECK_TICS while the player follows a route, the ITEM_ROUTES most
 // promising by worth and distance looked at by route (MAX_ITEM_ROUTES when
 // health is CRITICAL, any detour then being worth it, and in a fight, where
@@ -309,7 +309,7 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // room, 3062 off, and the bot spent 16 s of the 22 running after it).
 #define CHASE_REACH 1536.0
 
-// Stacked detours (plan, 7.8: detours are sticky; the user, E1M8: going for
+// Stacked detours (detours are sticky; the user, E1M8: going for
 // the first shotgun, the bot ran up the stairs 140 off the soulsphere behind
 // the secret door there and never went back for it, one detour at a time):
 // while an item is gone for - on top, the route ending at it - another whose
@@ -4170,7 +4170,7 @@ static boolean SuitDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
     return true;
 }
 
-// Pickups (plan, 7.5): an item worth a detour - one whose extra way, there
+// Pickups: an item worth a detour - one whose extra way, there
 // and on to where the route goes, is within how far out of its way the
 // player may go for it now (k_items.h) - goes on top of the chain, and
 // when it is picked up the goal below is planned again from there. Looked
@@ -5233,7 +5233,7 @@ static boolean RunWaits(const goal_t *goal, const k_item_t *item)
     return area >= 0;
 }
 
-// Fleeing (plan, 7.4), and dashes: while the goal on top is an item worth
+// Fleeing, and dashes: while the goal on top is an item worth
 // breaking a fight off for (k_items.h: urgent) - health when LOW or
 // CRITICAL, and ammo when ammo is LOW or firepower CRITICAL, wherever it is
 // (escape); a weapon the player lacks, or the ammo running out, from when it

@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp condition (karp/docs/plan.md, 7.1): how the player is doing -
+//	Karp condition: how the player is doing -
 //	its ammo, health and armour, each a need of its own - and the
 //	condition they add up to.
 //

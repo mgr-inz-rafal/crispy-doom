@@ -1,7 +1,7 @@
 //
 // DESCRIPTION:
 //	Karp pathfinder: A* across the navigation graph, from a start point to
-//	a goal point (karp/docs/plan.md, 3.3).
+//	a goal point.
 //
 //	Plain C types only: the console (C++) includes this header.
 //

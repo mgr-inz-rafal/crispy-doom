@@ -2,7 +2,7 @@
 // DESCRIPTION:
 //	Karp sight checks: P_CheckSight's REJECT lookup and BSP trace, copied.
 //	The engine's own marks each line it has looked at with validcount,
-//	which Karp may not touch (karp/docs/plan.md, 2.4), so these keep
+//	which Karp may not touch, so these keep
 //	marks of their own. The maths is the engine's, fixed point and all,
 //	so the bot sees exactly what the monsters' sight would (Doom 1.2's
 //	sight, kept by crispy for that version, is not copied: Karp plays

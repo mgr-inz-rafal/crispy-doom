@@ -97,7 +97,7 @@
 
 // Stuck, the player first steps aside or back for UNSTICK_TICS at
 // UNSTICK_SPEED, a way clear for UNSTICK_LOOK, chosen by a hash of the time
-// (Karp may not draw the game's random numbers, plan 2.4): steering round a
+// (Karp may not draw the game's random numbers): steering round a
 // solid thing can cancel out with sliding along a wall beside it, and the
 // route stays good while the player stands still (Doom II MAP02: a barrel
 // close to a wall held the bot 8 s, until its goals gave up). Half aside too

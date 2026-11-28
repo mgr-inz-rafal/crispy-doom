@@ -1,14 +1,14 @@
 //
 // DESCRIPTION:
-//	Karp salt (karp/docs/plan.md, follow-up 17). The bot is deterministic:
+//	Karp salt. The bot is deterministic:
 //	the same build on the same map plays the same game to the tic, and a
 //	viewer may take a run for a demo played back. With -karpsalt, small
 //	choices vary within what they allow anyway: a moment's pause before
 //	setting off on a level, how long the player strafes one way in a fight,
 //	which way it steps aside when stuck, where on the target it aims. The
 //	first command that differs changes how every monster moves, so runs
-//	part from there. The numbers are Karp's own, never P_Random (plan,
-//	2.4), so demos still record the commands and play back exactly; the
+//	part from there. The numbers are Karp's own, never P_Random, so
+//	demos still record the commands and play back exactly; the
 //	seed is logged, so a run can be repeated.
 //
 

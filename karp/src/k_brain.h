@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp priority system (karp/docs/plan.md, 3.5).
+//	Karp priority system.
 //
 //	Plain C types only: the console (C++) includes this header.
 //

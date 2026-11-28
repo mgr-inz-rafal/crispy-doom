@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp areas (karp/docs/plan.md, 7.8: C2).
+//	Karp areas.
 //
 //	Built on every level load, from the cells and the navigation graph:
 //	cells join while the floor goes on across the crossing between them

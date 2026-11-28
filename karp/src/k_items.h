@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp items (karp/docs/plan.md, 7.5): every item lying in the level -
+//	Karp items: every item lying in the level -
 //	health, armour, ammo, weapons, power-ups; keys are the brain's - and
 //	what picking each up would be worth now, as a detour the player may
 //	make for it.

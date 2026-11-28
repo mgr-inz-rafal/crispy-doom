@@ -1,7 +1,7 @@
 //
 // DESCRIPTION:
 //	Karp's own persistent settings, kept in karp.cfg next to crispy's
-//	config (karp/docs/plan.md, 3.9). crispy-doom.cfg is never touched.
+//	config. crispy-doom.cfg is never touched.
 //
 //	Plain C types only: the console (C++) includes this header.
 //

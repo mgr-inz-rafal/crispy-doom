@@ -4,7 +4,7 @@
 //	-autoplay), what the player does goes to the log - where it goes,
 //	what it uses, crosses and shoots, what moves, what it picks up and
 //	what it destroys - so a level played through by hand shows the way
-//	the bot should find (karp/docs/plan.md, 3.10).
+//	the bot should find.
 //
 
 #ifndef __K_TRACE__

@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp demo mode (karp/docs/plan.md, 3.11): -karpdemo plays on by itself,
+//	Karp demo mode: -karpdemo plays on by itself,
 //	level after level, for as long as the game runs - an exhibition PC
 //	showing Doom all day. Each level's start is saved; a death loads it
 //	again with another salt; intermissions are gone through with fire, text

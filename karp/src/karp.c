@@ -375,7 +375,7 @@ boolean K_OwnsControls(void)
 {
     const player_t *player = &players[consoleplayer];
 
-    // Stage 1 is single player only (karp/docs/plan.md, 2.4).
+    // Stage 1 is single player only.
     return autoplay_enabled && !netgame && gamestate == GS_LEVEL
         && gameaction == ga_nothing && !paused && !menuactive && !demoplayback
         && player->mo != NULL && player->playerstate == PST_LIVE;

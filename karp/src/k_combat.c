@@ -1,6 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp combat, the first of it (karp/docs/plan.md, 7.2 and 7.3):
+//	Karp combat, the first of it:
 //	shooting on the way.
 //
 //	Each tic the monsters and projectiles are listed from the thinkers,
@@ -36,13 +36,13 @@
 //	does not need the facing itself, and the weapon fires once the facing
 //	after a command's turn is on the target.
 //
-//	Fight or avoid (plan, 7.3): a monster the guns and rounds held cannot
+//	Fight or avoid: a monster the guns and rounds held cannot
 //	kill - too few, or too slow - is no target; one in sight near is kept
 //	off, out of its sight, with nothing shot at it, and what would kill it
 //	is gone for (K_Combat_Beats). With a boss the level needs dead, only the
 //	ammo beyond what it takes counts against the others (BOSS_MARGIN).
 //
-//	Infighting (plan, 7.8): a monster fighting another is no target - a shot
+//	Infighting: a monster fighting another is no target - a shot
 //	would turn it on the player - but kept off as any; not the boss the level
 //	needs dead (the user, E3M8: the spider mastermind fought the baron, the
 //	bot stood in the open doing nothing, its stray bullets hitting it - busy,
@@ -68,14 +68,14 @@
 //	it - what the spray would find kept in sight (BFG_HOLD), no duck begun
 //	but from what dodging cannot help or could kill (BFG_SUFFER).
 //
-//	Rocket volleys (plan, 7.8): at an awake pack far off, any monsters in
+//	Rocket volleys: at an awake pack far off, any monsters in
 //	it, with nothing near the player, the rockets to spare - beyond those
 //	kept for the levels ahead and, with no tough one in it, for the tough
 //	ones - as many as its health takes, planned as it begins; each at the one
 //	of it the rocket would do the most at then. A fight, the route waiting;
 //	broken off once the pack spreads out or anything awake comes near.
 //
-//	Barrels (plan, 7.3): never set off near the player, by a shot that could
+//	Barrels: never set off near the player, by a shot that could
 //	graze one (spread counted, and those behind the target) or a blow; kept
 //	away from in battle. Shot on purpose, from a safe distance, when the
 //	blast is worth more than a shot at the target, when one by the route
@@ -83,7 +83,7 @@
 //	when the brain wants one out of the way. One a monster's shot has hit
 //	already is primed: kept away from as one going off, and popped first.
 //
-//	Battle mode (plan, 7.4), as a human who is not speedrunning plays (the
+//	Battle mode, as a human who is not speedrunning plays (the
 //	user): a monster near enough to matter, awake, or asleep but close,
 //	is fought before going on. The route waits (K_Nav_Pause); the player
 //	faces the target, sticks with it until it is dead (a wounded one
@@ -104,7 +104,7 @@
 //	at a lift: vanilla's blows reach any height), the player steps away
 //	from it, the route waiting.
 //
-//	Projectiles (plan, 7.4; k_threat.h): each way the player could move is
+//	Projectiles (k_threat.h): each way the player could move is
 //	followed a second ahead against what flies at it or is about to - a
 //	shot a monster winds up for is aimed at where the way puts the player
 //	then - and costs the health its hits would take, a hit that could kill
@@ -113,13 +113,13 @@
 //	cheapest way is taken: a sidestep on the way, or, if a hit could kill,
 //	any way, the route waiting.
 //
-//	Escaping (plan, 7.4): while the brain goes for health with health
+//	Escaping: while the brain goes for health with health
 //	CRITICAL, or dashes for a weapon or ammo close by, no fight is started
 //	and one going on is broken off; the player runs for it, shooting on the
 //	way at what it sees - but not with a monster in reach of its blows,
 //	which is fought first.
 //
-//	Holding (plan, 7.8: C3): walking the route out of an area with no
+//	Holding: walking the route out of an area with no
 //	monsters inside (k_area.h) toward one with monsters inside, the route
 //	waits short of the way in, the player facing it and fighting what
 //	comes or shows itself - a door pressed, then stood back from as it
@@ -130,7 +130,7 @@
 //	an area lies ahead (K_Combat_MonstersAhead). Never short of a boss's
 //	area (the Cyberdemon, the spider mastermind), nor creeping toward it.
 //
-//	Cover (plan, 7.8: C4): blows that need the monster to see the player -
+//	Cover: blows that need the monster to see the player -
 //	an arch-vile's flame, an arachnotron's or the spider mastermind's
 //	stream, a revenant's homing missile - are ducked out of sight of, just
 //	in time, to the nearest spot it does not see that the player can get to
@@ -142,7 +142,7 @@
 //	a boss); with no cover in reach, it hides from the pack round a corner
 //	and waits for them there, to come one by one.
 //
-//	Danger (plan, 7.5): what going to a spot would cost in health - the
+//	Danger: what going to a spot would cost in health - the
 //	monsters that could see the player there, each by what a fight with its
 //	kind takes. A guarded medikit loses to a lonely one.
 //
@@ -224,7 +224,7 @@ extern void A_CyberAttack();
 #define DROP_MOST 25.0
 
 // A monster within CLOSE_REACH - in reach of its blows, or in the way -
-// scores CLOSE_FIRST times more (plan 7.3: a monster within melee reach
+// scores CLOSE_FIRST times more (a monster within melee reach
 // goes first; MAP04: a zombieman in the way held the bot 1.1 s, unshot).
 // One fighting another in the player's way - within CLOSE_REACH, the
 // route's next WAY_AHEAD through its box - is a blocker (UpdateBlocker; the
@@ -247,7 +247,7 @@ extern void A_CyberAttack();
 // While a pain elemental the shots can find is within TARGET_REACH, and not
 // left alone, lost souls score SOUL_SHARE: it spits them out as fast as they
 // die, so it goes first, even past souls within CLOSE_REACH, unless it is far
-// off and they are on the player (the user; plan 7.3 point 4).
+// off and they are on the player (the user).
 #define SOUL_SHARE 0.25
 
 // Battle mode: for a target awake within BATTLE_REACH (asleep ones are
@@ -892,7 +892,7 @@ extern void A_CyberAttack();
 #define MAX_VOLLEY 32
 #define MAX_VOLLEY_SKIP 64
 
-// Hopeless (plan 7.3 point 3, fight or avoid; the user, E3M9: the shells
+// Hopeless (fight or avoid; the user, E3M9: the shells
 // spent on the cyberdemon with the shotgun, then the bullets with the
 // pistol, and the red key's room of hitscanners gone into with rockets
 // only): a monster that is not weak the guns held cannot kill - the rounds
@@ -1208,7 +1208,7 @@ extern void A_CyberAttack();
 // below this time inside the area held).
 #define HOLD_FIRE 3
 
-// Ducking (plan, 7.8: C4; the user: some threats are answered by getting
+// Ducking (the user: some threats are answered by getting
 // out of sight, not by dodging): an arch-vile winding up its flame (it
 // lands as the vile enters A_VileAttack, 66 tics after the attack starts,
 // and only if the vile still sees the player), an arachnotron or the
@@ -5634,7 +5634,7 @@ static void SetBarrel(int index, barrelwhy_t why, const char *reason)
     }
 }
 
-// Whether to shoot a barrel rather than the target (plan, 7.3; the user, on
+// Whether to shoot a barrel rather than the target (the user, on
 // Doom II MAP02's barrels): one the brain wants out of the way, when no
 // monster is to be shot; one whose blast is worth more than a shot at the
 // target; or a trap barrel by the route ahead, when nothing else is to be
@@ -5821,7 +5821,7 @@ static void ChooseBarrel(const player_t *player)
 }
 
 // A cheap hash for the strafing's timing: Karp may not draw the game's
-// random numbers (plan, 2.4), and the same game must give the same moves,
+// random numbers, and the same game must give the same moves,
 // but for salt (k_salt.h).
 static unsigned int Hash(unsigned int x)
 {

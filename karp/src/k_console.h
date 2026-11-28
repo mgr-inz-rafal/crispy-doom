@@ -1,7 +1,6 @@
 //
 // DESCRIPTION:
-//	Karp Console: a second SDL window running Dear ImGui
-//	(karp/docs/plan.md, 3.7).
+//	Karp Console: a second SDL window running Dear ImGui.
 //
 
 #ifndef __K_CONSOLE__
