@@ -88,6 +88,20 @@ typedef enum
     K_EXPLORING_SECRET,     // a secret to find
 } k_exploring_t;
 
+// What the goal on top stands waiting for, with no route (the user,
+// 2026-11-28: E3M6's secret exit waited for 30 s, with nothing saying so -
+// a line for every wait the brain decides on).
+typedef enum
+{
+    K_WAITING_NONE,
+    K_WAITING_WAY,          // no way there for now, planned again every few
+                            // seconds (the exit wanted; a loop broken off
+                            // with nowhere to wander to)
+    K_WAITING_MOVING,       // no way yet, but sectors move that may open one
+    K_WAITING_REST,         // fallen back, hurt: resting where it fell back
+                            // to, fighting what comes
+} k_waiting_t;
+
 // K_ACT_TRIGGER: what the line does for the way, by its special at level
 // load.
 typedef enum
@@ -134,6 +148,9 @@ typedef struct
     int sub_detail;
     int sub_flag;
     const char *sub_name;   // or NULL
+
+    // The goal on top of the list standing, waiting.
+    k_waiting_t waiting;
 } k_activity_t;
 
 void K_Brain_Activity(k_activity_t *activity);

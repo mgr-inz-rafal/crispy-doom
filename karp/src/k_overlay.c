@@ -5,7 +5,8 @@
 //	top of the game's picture and under it a line saying what the bot is
 //	about, drawn over each frame in the window's own pixels (H13), so
 //	neither Doom's palette, its low resolution nor its screen flashes touch
-//	them, and they stay over the intermissions and menus too.
+//	them, and they stay over the menus and the finale too - the lines over
+//	the intermission, not the logo.
 //
 //	The logo is karp_logo.png next to the executable (the build copies
 //	karp/assets/karp_logo.png there), read once, trimmed to what shows and
@@ -22,8 +23,8 @@
 //	it, smaller and quicker, the subgoal's: a fight - with the chainsaw
 //	chosen for it, one of its own lines (an easter egg) - a hold, a switch
 //	while it is worked ("opening a door with a switch"), barrels while shot
-//	at, a lift waited for or ridden, an item fetched; nothing shown when
-//	there is none.
+//	at, a lift waited for or ridden, the goal standing with no way for now
+//	or resting, an item fetched; nothing shown when there is none.
 //
 //	A new line shows once it has held for a moment (ENTER_MS and the like:
 //	passing pickups never show; the goal's ENTER_GOAL_MS), and a line shown
@@ -155,7 +156,7 @@
 #define FOUGHT_MS 3000
 
 // The chainsaw's lines, for a fight with it (the user, 2026-11-26: the bot
-// is very good with it - an easter egg), in place of "fighting monsters":
+// is very good with it - an easter egg), in place of the other fight lines:
 // one at random, kept for another fight with it within SAW_SAME_MS of the
 // last, so a pack sawn through reads as one.
 #define SAW_SAME_MS 5000
@@ -703,7 +704,8 @@ static int AwakeOf(const k_combatstatus_t *combat, int kind)
 // monsters", and its own line for the tougher ones) - named for the rest of
 // the fight while one of the kind is awake, in sight or not (a cacodemon
 // out of sight for a moment, imps in it, no "fighting monsters" between);
-// else monsters.
+// else the weak tier, as the small fry (the user: "fighting monsters" next
+// to "fighting a cacodemon" read oddly to anyone new to it).
 static void FightLine(const k_activity_t *activity, char *buf, int len)
 {
     const k_combatstatus_t *combat = K_Combat_GetStatus();
@@ -760,18 +762,37 @@ static void FightLine(const k_activity_t *activity, char *buf, int len)
     }
     else
     {
-        M_StringCopy(buf, "FIGHTING MONSTERS", len);
+        M_StringCopy(buf, "FIGHTING THE SMALL FRY", len);
     }
 }
 
 // A lift or crusher on the route waited at (k_nav.h: walked up to it, past
 // the walk); not doors - 90 of 103 open within 1.5 s (the user's Episode 2
-// run), a line each would be all change. False for none.
-static boolean WaitLine(char *buf, int len)
+// run), a line each would be all change. Else the goal standing with no
+// way for now (k_waiting_t; the user, 2026-11-28: E3M6's secret exit waited
+// for 30 s with nothing saying so), or resting after a fall back. False for
+// none.
+static boolean WaitLine(const k_activity_t *activity, char *buf, int len)
 {
     if (!K_Nav_Waiting())
     {
-        return false;
+        switch (activity->waiting)
+        {
+            case K_WAITING_WAY:
+                M_StringCopy(buf, "NO WAY THERE YET - WAITING", len);
+                return true;
+
+            case K_WAITING_MOVING:
+                M_StringCopy(buf, "WAITING FOR THE WAY TO OPEN", len);
+                return true;
+
+            case K_WAITING_REST:
+                M_StringCopy(buf, "LYING LOW", len);
+                return true;
+
+            default:
+                return false;
+        }
     }
 
     switch (K_Nav_GetStatus()->action)
@@ -896,7 +917,8 @@ static void Want(want_t *want, const char *text, int enter, int stay, boolean ur
 // level ending with a boss's death, else the goal (GoalLine) - live while
 // the goal is the same, decorated or not. The subgoal's: of the lines true
 // for it now (an item run for out of a fight, a fight or the chainsaw, a
-// hold, a switch or barrels worked, a lift or crusher waited at, getting
+// hold, a switch or barrels worked, a lift or crusher waited at or the goal
+// standing (WaitLine), getting
 // unstuck, an item fetched, a telefrag, a secret looked for) the first -
 // live while the one shown is any of them; "" for none. Live: once the line
 // shown is not, what it said is over, and the next shows at once. No say in
@@ -1038,7 +1060,7 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
         M_StringCopy(fix, "CLEARING BARRELS FROM THE WAY", sizeof(fix));
     }
 
-    WaitLine(wait, sizeof(wait));
+    WaitLine(&activity, wait, sizeof(wait));
 
     if (K_Nav_Unsticking())
     {
@@ -1427,6 +1449,9 @@ void K_Overlay_Draw(SDL_Renderer *renderer)
     SDL_RenderSetLogicalSize(renderer, 0, 0);
     top = picture.y + (int) lround(picture.h * LOGO_GAP);
 
+    // Not over the intermission's tally and map (the user, 2026-11-28), its
+    // place kept, the lines where they always are; over the finale's text
+    // and pictures still.
     if (logo != NULL)
     {
         int w = (int) lround(picture.w * LOGO_SHARE);
@@ -1439,7 +1464,7 @@ void K_Overlay_Draw(SDL_Renderer *renderer)
         to.w = w;
         to.h = h;
 
-        if (logo_texture != NULL)
+        if (logo_texture != NULL && gamestate != GS_INTERMISSION)
         {
             SDL_RenderCopy(renderer, logo_texture, NULL, &to);
         }

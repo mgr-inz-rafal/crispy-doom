@@ -20,6 +20,10 @@ extern "C" {
 // Turns demo mode on; logged.
 void K_Demo_Enable(void);
 
+// -karpdemoload: the slot of the last level start saved, to load at the
+// start; -1 if there is no such save.
+int K_Demo_ResumeSlot(void);
+
 int K_Demo_Enabled(void);
 
 // End of P_SetupLevel, after Karp has built its copy of the level.

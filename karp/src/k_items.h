@@ -79,6 +79,9 @@ typedef struct
                             // nearer, one at a time, all over the map)
     int suit;               // a radiation suit: the brain also weighs it by
                             // the floors it would keep out on the way on
+    int spare;              // a radiation suit left lying for now
+                            // (K_Items_SuitPaced): worth nothing, and gone
+                            // round on the way where there is room (k_nav.c)
     int beats;              // worth anything, it gives what would kill a
                             // monster the player met that what it holds
                             // cannot (K_Combat_Beats): running out
@@ -113,6 +116,11 @@ void K_Items_Sweep(int on);
 // -karpattitude explorer: every power-up and weapon the player would pick
 // up is worth a detour, and a sweep (k_items.c: EXPLORE_WORTH).
 void K_Items_Explore(int on);
+
+// Whether radiation suits are left lying for now: one worn (or
+// invulnerability) has more than 10 s left, and the brain does not sweep -
+// a suit picked up then would throw that time away (k_items.c: SUIT_NEXT).
+int K_Items_SuitPaced(void);
 
 // How many items lying about are worth a sweep (swept) from where the
 // player is - a guess: a spot touches them, they are not too well guarded,

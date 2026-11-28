@@ -2608,6 +2608,16 @@ static double HitShare(const weapon_t *weapon, double distance, double radius)
     return hit;
 }
 
+// A projectile lands less often the farther it flies - the longer the
+// monster has to walk out of its way: one in 1 + distance / BALL_MISS on
+// one of BALL_RADIUS (an imp's, what it was judged on), the farther in
+// step with a bigger one's width (the user, 2026-11-28: the bot fought the
+// spider mastermind from 840 off with the chaingun in hand - the BFG rated
+// only 1.4 times as well, with 38% of its balls landing on a thing 256
+// wide; now 80%, and the BFG brought up).
+#define BALL_MISS 512.0
+#define BALL_RADIUS 20.0
+
 // The damage a shot of the weapon would do, on average, to a thing of the
 // radius at the distance (the monster, if not NULL): 0 if it cannot fire,
 // the thing is out of a melee weapon's reach, a barrel is beside the player
@@ -2652,7 +2662,7 @@ static double ShotDamage(const player_t *player, const weapon_t *weapon, double 
             return 0.0;
         }
 
-        hit = 1.0 / (1.0 + distance / 512.0);
+        hit = 1.0 / (1.0 + distance / (BALL_MISS * SDL_max(1.0, radius / BALL_RADIUS)));
     }
     else
     {

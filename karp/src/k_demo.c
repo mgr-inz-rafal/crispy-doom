@@ -129,6 +129,25 @@ int K_Demo_Enabled(void)
     return enabled;
 }
 
+// Resumed (-karpdemoload, the user: an episode run taken up again at the
+// level it was left at): from the save of the last level begun. Loaded
+// like any other, it is then the start of that level (K_Demo_GameLoaded).
+int K_Demo_ResumeSlot(void)
+{
+    char path[512];
+
+    M_StringCopy(path, P_SaveGameFile(DEMO_SLOT), sizeof(path));
+
+    if (!M_FileExists(path))
+    {
+        K_Log(K_LOG_SYS, K_LOG_WARN, "demo: no save to resume from (%s) - a new game", path);
+        return -1;
+    }
+
+    K_Log(K_LOG_SYS, K_LOG_INFO, "demo: resuming from the last level begun (%s)", path);
+    return DEMO_SLOT;
+}
+
 void K_Demo_LevelLoaded(void)
 {
     if (!enabled)

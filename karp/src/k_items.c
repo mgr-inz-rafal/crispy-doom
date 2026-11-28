@@ -185,6 +185,17 @@
 #define EXPLORE_WORTH 10.0
 #define EXPLORE_REACH 1536.0
 
+// A radiation suit gives its full time again, not more (P_GivePower sets
+// IRONTICS): one picked up while one worn has long to go throws that time
+// away (the user's E3M7 run, 2026-11-28: ten suits in the blood maze within
+// 54 s, then the sweep over burning floors with none, 100 health to 71). So
+// a suit is worth nothing while the one worn - or invulnerability, as
+// K_Map_SuitTics counts it - has more than SUIT_NEXT left, and is left lying
+// (spare: gone round on the way, k_nav.c); worth its usual again once less is
+// left. In the sweep before the exit, every one (the user: grab them all
+// then). Still swept: the sweep comes for them.
+#define SUIT_NEXT (10 * TICRATE)
+
 // Health is worth breaking a fight off for when CRITICAL only if it gives
 // URGENT_HEALTH at least, with what lies beside it: running from a fight for
 // a health bonus gains nothing.
@@ -255,6 +266,7 @@ static double danger_here;
 static double boss_here;            // of that, the Cyberdemons and spider masterminds
 static boolean sweep;              // the brain sweeps before the exit
 static boolean explore;             // -karpattitude explorer (EXPLORE_WORTH)
+static boolean suit_paced;          // suits left lying for now (SUIT_NEXT)
 
 // P_GiveAmmo's clip sizes, and what a round of each is worth: clip,
 // shell, cell, rocket.
@@ -291,6 +303,7 @@ void K_Items_Reset(void)
     danger_here = 0.0;
     boss_here = 0.0;
     sweep = false;
+    suit_paced = false;
 
     for (i = 0; i < BUCKETS; ++i)
     {
@@ -912,6 +925,7 @@ void K_Items_Tick(void)
     health_reach = condition->health == K_NEED_CRITICAL ? REACH_ANY : REACH_MOST;
     armour_weight = condition->health != K_NEED_OK ? 2.0 : 1.0;
     ammo_weight = condition->ammo == K_NEED_LOW ? 3.0 : 1.0;
+    suit_paced = !sweep && K_Map_SuitTics() > SUIT_NEXT;
 
     for (i = 0; i < num_entries; ++i)
     {
@@ -921,7 +935,8 @@ void K_Items_Tick(void)
         weapontype_t weapon;
 
         item->present = entry->seen == stamp;
-        item->worth = item->present
+        item->spare = item->present && entry->sprite == SPR_SUIT && suit_paced;
+        item->worth = item->present && !item->spare
                     ? ExploreWorth(player, entry, Worth(player, entry, fights || sweep)) : 0.0;
         carried = item->present ? ExploreWorth(player, entry, Worth(player, entry, true)) : 0.0;
         item->swept = Swept(player, entry, carried)
@@ -1104,6 +1119,11 @@ void K_Items_Sweep(int on)
 void K_Items_Explore(int on)
 {
     explore = on;
+}
+
+int K_Items_SuitPaced(void)
+{
+    return suit_paced;
 }
 
 int K_Items_Sweepable(void)

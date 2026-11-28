@@ -58,6 +58,7 @@
 #include "r_state.h"
 
 #include "k_combat.h"
+#include "k_items.h"
 #include "k_jump.h"
 #include "k_log.h"
 #include "k_nav.h"
@@ -352,6 +353,26 @@
 #define AVOID_BLOCK_DISTANCE 32.0
 #define MAX_AVOID_BLOCKS 16
 
+// Going round an item left lying for later (k_items.h: spare - a radiation
+// suit while the one worn has long to go; the user, 2026-11-28: avoid it,
+// but "do not block our way if the item is impossible to go around"): one
+// the way on would touch - its square, SPARE_TOUCH, the item's radius and
+// the player's (PIT_CheckThing) - within SPARE_LOOK along the route is
+// passed by points SPARE_PASS out from that square, if there is room and
+// SPARE_ROOM to turn before it, every run walkable at each SPARE_STEP
+// (PassSpare); else looked at again after SPARE_RETRY, and walked over once
+// too near. The route's waypoints by it are often in its square (the
+// items lie in corridors and doorways, by the portals): those are walked
+// past. A point is passed once the player is within SPARE_LEVEL of level
+// with it.
+#define SPARE_LOOK 256.0
+#define SPARE_TOUCH 36.0
+#define SPARE_PASS 12.0
+#define SPARE_ROOM 64.0
+#define SPARE_STEP 16.0
+#define SPARE_RETRY 4
+#define SPARE_LEVEL 8.0
+
 typedef struct
 {
     double x, y;
@@ -438,6 +459,22 @@ static int crusher_sector;
 static int crusher_past;
 static k_vec2_t crusher_exit;
 static int crusher_since;
+
+// Going round a spare item (PassSpare): the item, -1 when none; the
+// waypoint past it the route goes on from; the way the player came at it,
+// the two points beside it and the next to pass (2: past it); the last one
+// looked at with no way round, and when it is looked at again; the last
+// ones walked over, logged once (a ring).
+#define SPARE_WALKED 8
+static int spare_item = -1;
+static int spare_end;
+static k_vec2_t spare_dir;
+static k_vec2_t spare_points[2];
+static int spare_stage;
+static int spare_tried = -1;
+static int spare_retry;
+static int spare_walked[SPARE_WALKED];
+static int spare_walked_next;
 
 // Whether the player stands under a crusher that runs (a route planned
 // again under it runs on out: k_graph.h).
@@ -1235,6 +1272,305 @@ static void AvoidBlocks(const body_t *body, k_vec2_t target, double *vx, double 
     }
 }
 
+static int RouteNeighbor(int cell);
+static boolean CellHurts(int cell);
+static boolean Steppable(k_vec2_t at, double floor, boolean hurts);
+
+// Whether the segment from a to b passes through the square of side 2 x
+// half round c.
+static boolean CutsSquare(k_vec2_t a, k_vec2_t b, k_vec2_t c, double half)
+{
+    double d[2] = { b.x - a.x, b.y - a.y };
+    double lo[2] = { c.x - half - a.x, c.y - half - a.y };
+    double hi[2] = { c.x + half - a.x, c.y + half - a.y };
+    double t0 = 0.0, t1 = 1.0;
+    int i;
+
+    for (i = 0; i < 2; ++i)
+    {
+        double ta, tb;
+
+        if (fabs(d[i]) < 1e-9)
+        {
+            if (lo[i] > 0.0 || hi[i] < 0.0)
+            {
+                return false;
+            }
+
+            continue;
+        }
+
+        ta = SDL_min(lo[i] / d[i], hi[i] / d[i]);
+        tb = SDL_max(lo[i] / d[i], hi[i] / d[i]);
+        t0 = SDL_max(t0, ta);
+        t1 = SDL_min(t1, tb);
+
+        if (t0 > t1)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Whether a point is one the player may go by on the route: on its floor,
+// clear of walls, edges and solid things (Steppable), in a route cell or one
+// beside it.
+static boolean ByRoute(k_vec2_t at, double floor, boolean hurts)
+{
+    int cell = K_Map_CellAt(at.x, at.y);
+
+    return cell >= 0 && Steppable(at, floor, hurts)
+        && (RouteIndex(cell) >= 0 || RouteNeighbor(cell) >= 0);
+}
+
+static boolean InSquare(k_vec2_t at, k_vec2_t c, double half)
+{
+    return fabs(at.x - c.x) < half && fabs(at.y - c.y) < half;
+}
+
+// Whether the player can walk straight from a to b: every SPARE_STEP along
+// it a point it could step to from the one before (Steppable).
+static boolean RunClear(k_vec2_t a, k_vec2_t b, double floor, boolean hurts)
+{
+    double length = Distance(a, b), along;
+
+    for (along = SPARE_STEP; along < length; along += SPARE_STEP)
+    {
+        k_vec2_t point = { a.x + (b.x - a.x) * along / length, a.y + (b.y - a.y) * along / length };
+        int cell = K_Map_CellAt(point.x, point.y);
+
+        if (cell < 0 || !Steppable(point, floor, hurts))
+        {
+            return false;
+        }
+
+        floor = K_Map_CellFloor(cell);
+    }
+
+    return true;
+}
+
+// Whether waypoint k may be walked past without coming to it: a plain walk
+// on from it, not where the player slows for an edge, waits dry or for a
+// jump, nor past where the target may go (TargetLimit).
+static boolean Skippable(int k, int limit)
+{
+    return k < limit && path.legs[k] == K_LEG_WALK && !careful[k] && k != dry_point
+        && k != jump_hold;
+}
+
+// Where the player heads on the route: a point going round a spare item
+// (PassSpare), else the target.
+static k_vec2_t RouteAim(void)
+{
+    if (spare_item >= 0 && status.target <= spare_end)
+    {
+        return spare_stage < 2 ? spare_points[spare_stage] : path.points[spare_end];
+    }
+
+    return path.points[status.target];
+}
+
+static void StartPass(int item, int end, k_vec2_t dir, k_vec2_t p0, k_vec2_t p1, int stage)
+{
+    spare_item = item;
+    spare_end = end;
+    spare_dir = dir;
+    spare_points[0] = p0;
+    spare_points[1] = p1;
+    spare_stage = stage;
+}
+
+// The way round a spare item (SPARE_LOOK): where to steer for now, false
+// for the target itself. The nearest the way on would touch - from the
+// player to the target and on by the waypoints after it, plain walks - is
+// passed on the way to the first waypoint past its square, those by it
+// walked past (Skippable; Progress moves the target on): straight to it if
+// that misses the square, else by two points beside the square, level with
+// its near and far sides, SPARE_PASS out - the side the player is on first -
+// with SPARE_ROOM to turn before it. Every run the player could walk
+// (RunClear), the points by the route (ByRoute). If not, tried again each
+// SPARE_RETRY as the player comes nearer; too near, walked over. A point is
+// passed once the player is level with it, along the way it came.
+static boolean PassSpare(const body_t *body, int target, k_vec2_t *pass)
+{
+    k_vec2_t at = { body->x, body->y }, from, to, dir, side, p[2];
+    int last = path.num_points - 1, limit = TargetLimit();
+    const k_item_t *item;
+    double along, best_along = 0.0, walked, length, lateral, ahead;
+    boolean hurts;
+    int i, k, e, best = -1, best_k = -1, s;
+
+    if (spare_item >= 0
+     && (target > spare_end || spare_item >= K_Items_Count() || !K_Items_Get(spare_item)->spare))
+    {
+        spare_item = -1;
+    }
+
+    // The one being gone round: by its points, then on to the waypoint
+    // past it.
+    if (spare_item >= 0)
+    {
+        if (spare_stage < 2
+         && (at.x - spare_points[spare_stage].x) * spare_dir.x
+          + (at.y - spare_points[spare_stage].y) * spare_dir.y >= -SPARE_LEVEL)
+        {
+            ++spare_stage;
+        }
+
+        *pass = RouteAim();
+        return true;
+    }
+
+    // The nearest the way on would touch, on a floor within the player's
+    // reach (P_TouchSpecialThing: from 8 below to its height above).
+    for (i = 0; i < K_Items_Count(); ++i)
+    {
+        int cell;
+        double rise;
+
+        item = K_Items_Get(i);
+        cell = item->spare ? K_Map_CellAt(item->at.x, item->at.y) : -1;
+        rise = cell >= 0 ? K_Map_CellFloor(cell) - body->floor : 0.0;
+
+        if (!item->spare || rise < -8.0 || rise > 56.0
+         || (i == spare_tried && leveltime < spare_retry))
+        {
+            continue;
+        }
+
+        from = at;
+        walked = 0.0;
+
+        for (k = target; k <= last && walked < SPARE_LOOK; ++k)
+        {
+            if (k > target && path.legs[k - 1] != K_LEG_WALK)
+            {
+                break;
+            }
+
+            to = path.points[k];
+            length = Distance(from, to);
+
+            if (CutsSquare(from, to, item->at, SPARE_TOUCH))
+            {
+                along = walked;
+
+                if (length > 1e-6)
+                {
+                    along += SDL_max(0.0, ((item->at.x - from.x) * (to.x - from.x)
+                                         + (item->at.y - from.y) * (to.y - from.y)) / length);
+                }
+
+                if (along <= SPARE_LOOK && (best < 0 || along < best_along))
+                {
+                    best = i;
+                    best_along = along;
+                    best_k = k;
+                }
+
+                break;
+            }
+
+            walked += length;
+            from = to;
+        }
+    }
+
+    if (best < 0)
+    {
+        return false;
+    }
+
+    item = K_Items_Get(best);
+    spare_tried = best;
+    spare_retry = leveltime + SPARE_RETRY;
+
+    for (e = best_k; e < last && InSquare(path.points[e], item->at, SPARE_TOUCH); ++e)
+    {
+    }
+
+    for (k = target; k < e && Skippable(k, limit); ++k)
+    {
+    }
+
+    to = path.points[e];
+    length = Distance(at, to);
+    along = length > 1e-6 ? ((item->at.x - at.x) * (to.x - at.x)
+                           + (item->at.y - at.y) * (to.y - at.y)) / length : 0.0;
+    dir.x = length > 1e-6 ? (to.x - at.x) / length : 1.0;
+    dir.y = length > 1e-6 ? (to.y - at.y) / length : 0.0;
+    ahead = SPARE_TOUCH * (fabs(dir.x) + fabs(dir.y));
+    lateral = ahead + SPARE_PASS;
+    hurts = body->onground && K_Map_CellAt(at.x, at.y) >= 0
+         && CellHurts(K_Map_CellAt(at.x, at.y));
+
+    if (k == e && e <= limit && !InSquare(to, item->at, SPARE_TOUCH) && length > 1e-6)
+    {
+        // Straight on to it misses the square: across, if that can be
+        // walked.
+        if (!CutsSquare(at, to, item->at, SPARE_TOUCH))
+        {
+            if (RunClear(at, to, body->floor, hurts))
+            {
+                StartPass(best, e, dir, to, to, 2);
+                K_Log(K_LOG_NAV, K_LOG_INFO, "going round the %s at (%.0f,%.0f), left for "
+                      "later - straight on to (%.0f,%.0f)", item->name, item->at.x, item->at.y,
+                      to.x, to.y);
+                *pass = to;
+                return true;
+            }
+        }
+        else
+        {
+            s = (at.x - item->at.x) * -dir.y + (at.y - item->at.y) * dir.x >= 0.0 ? 1 : -1;
+
+            for (i = 0; i < 2 && along - ahead >= SPARE_ROOM; ++i, s = -s)
+            {
+                side.x = -dir.y * s;
+                side.y = dir.x * s;
+                p[0].x = item->at.x + side.x * lateral - dir.x * ahead;
+                p[0].y = item->at.y + side.y * lateral - dir.y * ahead;
+                p[1].x = item->at.x + side.x * lateral + dir.x * ahead;
+                p[1].y = item->at.y + side.y * lateral + dir.y * ahead;
+
+                if (ByRoute(p[0], body->floor, hurts) && ByRoute(p[1], body->floor, hurts)
+                 && !CutsSquare(p[1], to, item->at, SPARE_TOUCH)
+                 && RunClear(at, p[0], body->floor, hurts)
+                 && RunClear(p[0], p[1], body->floor, hurts)
+                 && RunClear(p[1], to, body->floor, hurts))
+                {
+                    StartPass(best, e, dir, p[0], p[1], 0);
+                    K_Log(K_LOG_NAV, K_LOG_INFO, "going round the %s at (%.0f,%.0f), left for "
+                          "later - by (%.0f,%.0f)", item->name, item->at.x, item->at.y,
+                          (p[0].x + p[1].x) / 2.0, (p[0].y + p[1].y) / 2.0);
+                    *pass = p[0];
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (along - ahead < SPARE_ROOM)
+    {
+        for (i = 0; i < SPARE_WALKED && spare_walked[i] != best; ++i)
+        {
+        }
+
+        if (i == SPARE_WALKED)
+        {
+            spare_walked[spare_walked_next] = best;
+            spare_walked_next = (spare_walked_next + 1) % SPARE_WALKED;
+            K_Log(K_LOG_NAV, K_LOG_INFO, "no room round the %s at (%.0f,%.0f), left for later - "
+                  "walking over it", item->name, item->at.x, item->at.y);
+        }
+    }
+
+    return false;
+}
+
 // Running a jump: straight along its line at full speed, eased back onto
 // the line when off it. The run was checked clear, so nothing is steered
 // round; in the air the command does nothing anyway.
@@ -1259,6 +1595,7 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
     // (strafing alone tops out at 13.3 units a tic).
     const double *face = crusher_run >= 0 || UnderCrusher() ? NULL : aim;
     double distance, speed, vx, vy, jump_face;
+    k_vec2_t steer_to, pass;
     boolean steady;
 
     // The waypoint may be reached during the tics still waiting to run.
@@ -1347,12 +1684,25 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
         face = &jump_face;
     }
 
+    // Round an item left for later, on a plain walk, not near an edge nor
+    // timed under a crusher.
+    steer_to = path.points[target];
+
+    if (target > 0 && path.legs[target - 1] == K_LEG_WALK && !steady && crusher_run < 0
+     && PassSpare(body, target, &pass))
+    {
+        steer_to = pass;
+        distance = SDL_max(Distance(at, pass), distance);
+    }
+
     if (distance > 1e-6)
     {
-        vx = (path.points[target].x - at.x) / distance * speed;
-        vy = (path.points[target].y - at.y) / distance * speed;
+        double toward = SDL_max(Distance(at, steer_to), 1e-6);
+
+        vx = (steer_to.x - at.x) / toward * speed;
+        vy = (steer_to.y - at.y) / toward * speed;
         AvoidWalls(body, &vx, &vy);
-        AvoidBlocks(body, path.points[target], &vx, &vy);
+        AvoidBlocks(body, steer_to, &vx, &vy);
         Steer(body, vx, vy, face, steady, command);
     }
     else
@@ -2553,6 +2903,7 @@ static void StartRoute(void)
     jump_run_anyway = -1;
     jump_brakes = 0;
     crusher_run = -1;
+    spare_item = -1;
     unstick_tics = 0;
     wiggling = false;
     escaping = false;
@@ -2668,7 +3019,7 @@ static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
                    cell, at.x, at.y);
         return Replan(at, why);
     }
-    else if (r < 0 && cell >= 0 && !StraightClear(at, path.points[status.target]))
+    else if (r < 0 && cell >= 0 && !StraightClear(at, RouteAim()))
     {
         // Slipped into a cell beside the route, round a corner from the
         // target (E3M3: planned from just past the portal off a stair, the
@@ -2689,6 +3040,12 @@ static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
     }
 
     limit = TargetLimit();
+
+    // Past a spare item gone round (PassSpare): past the waypoints by it too.
+    if (spare_item >= 0 && spare_stage >= 2 && status.target < spare_end && spare_end <= limit)
+    {
+        status.target = spare_end;
+    }
 
     while (status.target < limit
         && Distance(at, path.points[status.target]) < AdvanceRadius(status.target)
@@ -3611,6 +3968,14 @@ void K_Nav_Reset(void)
     dry_point = -1;
     jump_hold = -1;
     crusher_run = -1;
+    spare_item = -1;
+    spare_tried = -1;
+    spare_walked_next = 0;
+
+    for (i = 0; i < SPARE_WALKED; ++i)
+    {
+        spare_walked[i] = -1;
+    }
     unstick_tics = 0;
     wiggling = false;
     escaping = false;

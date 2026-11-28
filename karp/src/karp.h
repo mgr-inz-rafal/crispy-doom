@@ -36,6 +36,11 @@ void K_EnableAttitude(void);
 // -autoplay and salt, starts a game at once, overrides -quitonexit.
 void K_EnableDemo(void);
 
+// -karpdemoload: demo mode resumed - the save slot to load at the start, the
+// last level start demo mode saved (where a run was left off); -1 if there
+// is none, the game then starting as -karpdemo starts it.
+int K_DemoLoadSlot(void);
+
 // -karpoverlay: the Karp logo and a line saying what the bot is about, over
 // the game (k_overlay.h).
 void K_EnableOverlay(void);

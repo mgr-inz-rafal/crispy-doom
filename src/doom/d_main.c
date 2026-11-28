@@ -2422,7 +2422,7 @@ void D_DoomMain (void)
     // -autoplay and -karpsalt.
     //
 
-    if (M_CheckParm("-karpdemo"))
+    if (M_CheckParm("-karpdemo") || M_CheckParm("-karpdemoload"))
     {
         K_EnableDemo(); // [Karp]
     }
@@ -2514,6 +2514,19 @@ void D_DoomMain (void)
     {
         // Not loading a game
         startloadgame = -1;
+    }
+
+    //!
+    // @category game
+    //
+    // [Karp] Demo mode (-karpdemo) resumed: the game starts from the save of
+    // the last level demo mode began - where a run was left off. With no
+    // such save, a game starts as -karpdemo starts it.
+    //
+
+    if (M_CheckParm("-karpdemoload") && startloadgame < 0)
+    {
+        startloadgame = K_DemoLoadSlot(); // [Karp]
     }
 
     DEH_printf("M_Init: Init miscellaneous info.\n");

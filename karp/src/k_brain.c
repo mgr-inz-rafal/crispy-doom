@@ -501,10 +501,10 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // nukage more often than not). About 5 health: the reckoning is rough, and
 // a little saved is no trip (Doom II MAP29: 353 saved, and a lift that took
 // 24 s); MAP24's suit by the nukage run below the ledge saves 768, and the
-// bot keeps 100 health through it (70 without). Not while one is worn with
-// SUIT_KEEP tics left.
+// bot keeps 100 health through it (70 without). Not while suits are left
+// lying (K_Items_SuitPaced: one worn has more than 10 s left - a suit's
+// worth then is nothing, and the goal for it would go at once).
 #define SUIT_GAIN 500.0
-#define SUIT_KEEP (20 * TICRATE)
 
 // Held up by a barrel where the map shows room to pass (the user, E1M5:
 // barrels in a doorway held the bot for seconds before it squeezed past):
@@ -662,6 +662,8 @@ typedef struct
     int num_tried;
     int shut;                   // times its way shut on the way (MAX_SHUT)
     boolean idle;               // GO TO EXIT: no way for now, waiting
+    k_waiting_t waiting;        // not planned, till retry_tic: why it stands
+                                // (K_Brain_Activity)
     boolean landing;            // GOAL_KEY, GOAL_ITEM: got there in the air,
                                 // falling onto it (STEP_OFF)
     boolean staying;            // GO TO EXIT: on the exit floor, waiting for
@@ -2816,6 +2818,7 @@ static boolean BreakLoop(goal_t *goal)
     K_Log(K_LOG_BRAIN, K_LOG_WARN, "%s: %s - nowhere open to wander to; waiting %d s", name, why,
           IDLE_TICS / TICRATE);
     M_snprintf(goal->note, sizeof(goal->note), "waiting - %s", why);
+    goal->waiting = K_WAITING_WAY;
     goal->retry_tic = leveltime + IDLE_TICS;
     K_Nav_Clear();
     return true;
@@ -3026,6 +3029,7 @@ static void PlanGoal(goal_t *goal)
     CountKeys(start);
     GoalName(goal, name, sizeof(name));
     num_reasons = 0;
+    goal->waiting = K_WAITING_NONE;
 
     // No spot sees the boss now: the boss itself, until it moves.
     if (FiresFrom(goal) && count > 0 && !IsSpot(&candidates[0]))
@@ -3234,6 +3238,7 @@ static void PlanGoal(goal_t *goal)
             {
                 M_snprintf(goal->note, sizeof(goal->note), "waiting for sector %d to settle - "
                            "the way out of the %s", goal->out_sector, candidates[best_open].what);
+                goal->waiting = K_WAITING_MOVING;
                 goal->retry_tic = leveltime + OUT_LOOK;
                 return;
             }
@@ -3365,6 +3370,7 @@ static void PlanGoal(goal_t *goal)
 
         M_snprintf(goal->note, sizeof(goal->note), "waiting while sectors move - %s",
                    reason);
+        goal->waiting = K_WAITING_MOVING;
         goal->retry_tic = leveltime + RETRY_TICS;
         goal->waited += RETRY_TICS;
         K_Nav_Clear();
@@ -3396,6 +3402,7 @@ static void PlanGoal(goal_t *goal)
         }
 
         M_snprintf(goal->note, sizeof(goal->note), "no way for now, waiting - %s", reason);
+        goal->waiting = K_WAITING_WAY;
         goal->retry_tic = leveltime + IDLE_TICS;
         goal->waited = 0;
         idling = true;
@@ -4729,7 +4736,7 @@ static boolean ConsiderItems(goal_t *goal)
         order_score[k] = score;
     }
 
-    suits &= !fighting && detour_at < 0 && !stacking && K_Map_SuitTics() < SUIT_KEEP;
+    suits &= !fighting && detour_at < 0 && !stacking && !K_Items_SuitPaced();
 
     // The way left as the pathfinder sees it now, with its waits, and the
     // floors that hurt on it; as nav has it if there is none.
@@ -7086,6 +7093,7 @@ void K_Brain_Tick(void)
             {
                 // It has moved on: where to now, in a moment.
                 goal->planned = false;
+                goal->waiting = K_WAITING_NONE;
                 goal->retry_tic = leveltime + TICRATE;
                 K_Nav_Clear();
             }
@@ -7281,6 +7289,17 @@ void K_Brain_Activity(k_activity_t *activity)
     activity->exploring = K_EXPLORING_NONE;
     activity->sub = K_ACT_NONE;
     activity->sub_detail = -1;
+    activity->waiting = K_WAITING_NONE;
+
+    // The goal on top standing, planned again at retry_tic; or resting.
+    if (depth > 0)
+    {
+        const goal_t *top = &goals[depth - 1];
+
+        activity->waiting = top->resting ? K_WAITING_REST
+                          : !top->planned && leveltime < top->retry_tic ? top->waiting
+                          : K_WAITING_NONE;
+    }
 
     if (K_Specials_BossEnding())
     {
