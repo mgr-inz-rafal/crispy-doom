@@ -63,6 +63,10 @@ typedef struct
 // Called on every level load, after the map.
 void K_Specials_Build(void);
 
+// Whether (x, y) lies within 128 of a walk-over exit line (k_specials.c:
+// EXIT_CLEAR) - no spot to go to: gone to, the player may run on over it.
+int K_Specials_ByExitLine(double x, double y);
+
 // Exit lines (11 and 51 are pressed, 52 and 124 crossed); K_TRIGGER_NONE
 // for any other special.
 k_trigger_t K_Specials_ExitTrigger(int special, int *secret);

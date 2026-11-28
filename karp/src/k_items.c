@@ -81,6 +81,7 @@
 #include "k_condition.h"
 #include "k_graph.h"
 #include "k_items.h"
+#include "k_specials.h"
 
 // Map units of detour a point of worth pays for, and a whole
 // UNITS_PER_POINT more for each BIG_WORTH the item is worth (the user,
@@ -374,6 +375,7 @@ static entry_t *Find(const mobj_t *mo, int stamp)
     entry->item.at.x = ToMap(mo->x);
     entry->item.at.y = ToMap(mo->y);
     entry->item.dropped = (mo->flags & MF_DROPPED) != 0;
+    entry->item.by_exit = K_Specials_ByExitLine(entry->item.at.x, entry->item.at.y);
     entry->looked_tic = -2 * LOOK_TICS;
     Describe(mo->sprite, &entry->item.name, &entry->item.kind);
     entry->next = buckets[bucket];
@@ -1113,7 +1115,8 @@ int K_Items_Sweepable(void)
         const entry_t *entry = &entries[i];
         double dx = entry->item.at.x - ToMap(mo->x), dy = entry->item.at.y - ToMap(mo->y);
 
-        count += entry->item.present && entry->sweep_reach >= 2.0 * sqrt(dx * dx + dy * dy);
+        count += entry->item.present && !entry->item.by_exit
+              && entry->sweep_reach >= 2.0 * sqrt(dx * dx + dy * dy);
     }
 
     return count;

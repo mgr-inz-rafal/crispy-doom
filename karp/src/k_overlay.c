@@ -503,8 +503,11 @@ static void ItemLine(int kind, const char *name, char *buf, int len)
             break;
 
         // Spelt as Doom spells it, on screen (the user); "armour" in the code.
+        // Green or blue by name (the user).
         case K_ITEM_ARMOUR:
-            M_StringCopy(buf, "GETTING ARMOR", len);
+            M_StringCopy(buf, !strcmp(name, "green armour") ? "GETTING GREEN ARMOR"
+                            : !strcmp(name, "blue armour") ? "GETTING BLUE ARMOR"
+                            : "GETTING AN ARMOR BONUS", len);
             break;
 
         case K_ITEM_AMMO:
@@ -555,15 +558,16 @@ static void TriggerLine(int opens, int worked, char *buf, int len)
 
 // The goal's line - what the player is after - and its base, the line
 // undecorated: while an explorer's place is gone to on the way to a key or
-// the exit, "exploring while" getting it (the user, 2026-11-28); in the
-// sweep before the exit, exploring before leaving; with no goal under the
-// place, exploring the level. The goal is the same while the base is.
-// False for none.
+// the exit, "exploring on the way to" it (the user, 2026-11-28: exploring as
+// a decoration of the goal; "exploring while getting the blue key" read as
+// both at once, the key in hand); in the sweep before the exit, exploring
+// before leaving; with no goal under the place, exploring the level. The
+// goal is the same while the base is. False for none.
 static boolean GoalLine(const k_activity_t *activity, char *buf, char *base, int len)
 {
     static const char *keys[] = { "BLUE", "YELLOW", "RED" };
     boolean exploring = activity->exploring != K_EXPLORING_NONE;
-    char bosses[64];
+    char bosses[64], target[32];
 
     switch (activity->kind)
     {
@@ -578,8 +582,9 @@ static boolean GoalLine(const k_activity_t *activity, char *buf, char *base, int
             return true;
 
         case K_ACT_EXIT:
-            M_StringCopy(base, activity->detail == 1 ? "GOING TO THE SECRET EXIT"
-                                                     : "GOING TO THE EXIT", len);
+            M_StringCopy(target, activity->detail == 1 ? "THE SECRET EXIT" : "THE EXIT",
+                         sizeof(target));
+            M_snprintf(base, len, "GOING TO %s", target);
             break;
 
         case K_ACT_LOOT:
@@ -588,9 +593,10 @@ static boolean GoalLine(const k_activity_t *activity, char *buf, char *base, int
             return true;
 
         case K_ACT_KEY:
-            M_snprintf(base, len, "GETTING THE %s KEY",
+            M_snprintf(target, sizeof(target), "THE %s KEY",
                        activity->detail >= 0 && activity->detail < (int) arrlen(keys)
                        ? keys[activity->detail] : "");
+            M_snprintf(base, len, "GETTING %s", target);
             break;
 
         // Alone on the list: the switch or barrels the way needs.
@@ -625,7 +631,7 @@ static boolean GoalLine(const k_activity_t *activity, char *buf, char *base, int
     // A key or the exit.
     if (exploring)
     {
-        M_snprintf(buf, len, "EXPLORING WHILE %s", base);
+        M_snprintf(buf, len, "EXPLORING ON THE WAY TO %s", target);
     }
     else
     {

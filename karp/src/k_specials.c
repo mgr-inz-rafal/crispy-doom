@@ -739,6 +739,46 @@ int K_Specials_Bosses(k_boss_t *bosses, int max)
     return SDL_min(count, max);
 }
 
+// How near a walk-over exit line a spot to go to may not lie: gone to, the
+// player may run on over the line - its 16-unit box touching it, its middle
+// crossing the line drawn on (E3M5: an area 44 off the exit line, the level
+// ended the tic after it was reached; E3M2, the user's run: a clip 64 past
+// the exit pad, whose four sides are exit lines - the route round the pad
+// cut its corner, and the level ended on the way).
+#define EXIT_CLEAR 128.0
+
+int K_Specials_ByExitLine(double x, double y)
+{
+    int i, secret;
+
+    for (i = 0; i < numlines; ++i)
+    {
+        const line_t *line = &lines[i];
+        double x1, y1, dx, dy, length2, t;
+
+        if (K_Specials_ExitTrigger(line->special, &secret) != K_TRIGGER_CROSS)
+        {
+            continue;
+        }
+
+        x1 = (double) line->v1->x / FRACUNIT;
+        y1 = (double) line->v1->y / FRACUNIT;
+        dx = (double) line->v2->x / FRACUNIT - x1;
+        dy = (double) line->v2->y / FRACUNIT - y1;
+        length2 = dx * dx + dy * dy;
+        t = length2 > 0.0 ? ((x - x1) * dx + (y - y1) * dy) / length2 : 0.0;
+        t = SDL_max(0.0, SDL_min(1.0, t));
+
+        if ((x1 + dx * t - x) * (x1 + dx * t - x) + (y1 + dy * t - y) * (y1 + dy * t - y)
+            < EXIT_CLEAR * EXIT_CLEAR)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Dead monsters of a kind: their corpses.
 static int DeadMonsters(int type)
 {

@@ -91,6 +91,9 @@ typedef struct
                             // short of it (k_items.c: SWEEP_STOCK): health,
                             // armour, ammo, a weapon, a backpack - worth a
                             // long way while the brain sweeps before the exit
+    int by_exit;            // it lies by a walk-over exit line
+                            // (K_Specials_ByExitLine): not gone for, nor
+                            // swept for - the player may run on over the line
 } k_item_t;
 
 // Called by Karp on every level load.

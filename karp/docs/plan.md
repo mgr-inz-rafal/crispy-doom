@@ -1603,9 +1603,11 @@ the bot is about, coarse enough for an audience. `-karpoverlay` (H13):
   the red key, the key. "GETTING THE RED KEY", "GOING TO THE EXIT", "HUNTING THE BARONS OF
   HELL"; "COLLECTING LOOT" in the sweep before the exit while it fetches something (an item or a
   place on top of the exit), else "GOING TO THE EXIT". While an explorer's place is gone to on
-  the way, "EXPLORING WHILE GETTING THE BLUE KEY" (the user's words; an area less than 768 units
-  off the way is no exploring - the user, E2M1: "exploring the level", then "replenishing ammo"
-  on the last stretch to the blue key, an area 35 off the way; a secret always is),
+  the way, "EXPLORING ON THE WAY TO THE BLUE KEY" (the user's idea; first "EXPLORING WHILE
+  GETTING THE BLUE KEY", their words - the user: it reads as both at once, the key in hand; an
+  area less than 768 units off the way is no exploring - the user, E2M1: "exploring the level",
+  then "replenishing ammo" on the last stretch to the blue key, an area 35 off the way; a secret
+  always is),
   "EXPLORING BEFORE LEAVING" in the sweep, "EXPLORING THE LEVEL" with no goal under the place.
   A switch or barrels alone on the list as themselves. Over all that, "ESCAPING THE FIGHT" (an
   item run for within 3 s of a fight; "RUNNING FOR THE INVULNERABILITY"), "FALLING BACK TO
@@ -1626,8 +1628,15 @@ the bot is about, coarse enough for an audience. `-karpoverlay` (H13):
   not doors: 90 of the 103 timed in the user's Episode 2 run opened within 1.5 s); "GETTING
   UNSTUCK"; an item fetched, of any detour ("GETTING THE SHOTGUN", "REPLENISHING AMMO",
   "GRABBING THE SOULSPHERE"); a telefrag; "LOOKING FOR A SECRET". Nothing shown for none.
-  Spelt as Doom spells it on screen ("GETTING ARMOR", the user), "armour" in the code and the
-  console.
+  Spelt as Doom spells it on screen ("GETTING GREEN ARMOR", "GETTING BLUE ARMOR" - the colour
+  the user's, "GETTING AN ARMOR BONUS"), "armour" in the code and the console.
+  The user's first run with it (Episode 3, copy scratchpad user-e3c): E3M2's sweep read
+  "EXPLORING BEFORE LEAVING" over "REPLENISHING AMMO", and the level ended - the clip lay 64 past
+  the exit pad, whose four sides are walk-over exit lines; the route round the pad cut its corner
+  (a walk-over line triggers with the player's box touching it and its middle crossing the line
+  drawn on). Items by a walk-over exit line (`K_Specials_ByExitLine`, 128, as places had since
+  E3M5) are no longer gone for nor swept for (`k_item_t.by_exit`). E3M2 explorer, salts 7 and
+  443: both left by GO TO EXIT.
 - **Timing**: a new subgoal's line shows once it has held 0.7 s (an item 1.2 s, so passing
   pickups never show; a fight, a switch or a lift 0.5 s), and a line shown stays at least 1.5 s
   (a switch's or lift's 1 s) while it is still true; the goal's, steady, 1.5 s and 3 s (a place
