@@ -16,6 +16,11 @@
 //	therefore does not depend on which way the player faces, and pushing
 //	against the momentum brakes.
 //
+//	The view: that thrust is worked out facing a heading, which turns
+//	toward the velocity wanted as the facing itself once did; walking the
+//	route, the player looks down it instead, and forward and strafe are
+//	split from the view so that they give the very same thrust (LOOK_*).
+//
 //	Doors and lifts: at a crossing that needs one, the player stops at a
 //	spot in front of the line, turns to face it and presses use - only
 //	when the engine's use trace (64 units straight ahead) would hit it,
@@ -227,6 +232,38 @@
 // angle at 7 units a tic instead of 1.
 #define CAREFUL_BRAKING 0.5
 
+// The view while walking the route (the user, 2026-11-28: on a zig-zag
+// route the screen swung round at every waypoint - "keep facing in the
+// general direction", strafing round corners and whatever is in the way,
+// as human players do). The player looks at the point tuning.look_ahead on
+// along the route (RouteLook), turning to it by LOOK_GAIN of the way a tic,
+// at most LOOK_TURN degrees, and never more than LOOK_WINDOW off the
+// heading - the facing the controller steers by, which turns as the facing
+// itself did before (Steer). The way the player moves stays the heading's,
+// strictly (the user's choice, LOOK_SHARE 1): it only ever faces where
+// forward and strafe within their limits give the heading's thrust (View) -
+// at full speed, within 53 degrees of the way it runs - else at once the
+// nearest facing that does, no more than LOOK_WINDOW off the heading. Within
+// LOOK_NEAR of that point the view is held. Near an edge (careful), on a
+// jump, under a crusher, at a door, lift or switch, and while combat aims,
+// the player faces as before.
+// Strict leaves the view less free than hoped: running, the controller
+// mostly drives forward and strafe both at their limits to keep on course,
+// a thrust only the heading's facing (or one 77 degrees off it) gives, so
+// the view is pulled back to the heading in 14-21% of the tics walked, up
+// to 60 degrees at once (2026-11-28, Doom II no monsters, 28 maps: the
+// view turned 3.51 degrees a tic against the old facing's 3.97, 8 degrees
+// or more in a tic 2992 times against 11093; times as before). LOOK_SHARE
+// 0.8 lets the view cost up to a fifth of the thrust where it must: pulled
+// back in 2% of the tics, 2.68 degrees a tic, 866 fast turns, the thrust
+// 1.3% short on average, 0.5% slower over those maps, no stuck more; 0.6
+// was stuck at two new spots (MAP06, MAP13).
+#define LOOK_NEAR 32.0
+#define LOOK_GAIN 0.3
+#define LOOK_TURN 6.0
+#define LOOK_WINDOW 60.0
+#define LOOK_SHARE 1.0
+
 // Commands sent, by tic, for prediction.
 #define SENT_SIZE 16
 
@@ -378,6 +415,7 @@ typedef struct
     double x, y;
     double momx, momy;
     double angle;
+    double heading;         // the facing the controller steers by (LOOK_*)
     boolean onground;
     int frozen;
     double floor;           // the floor it stands on (now, not predicted)
@@ -388,6 +426,8 @@ typedef struct
     int tic;                // -1 when empty
     k_command_t command;
     k_vec2_t predicted;     // where the player should be after the tic
+    double angle;           // its facing then
+    double heading;         // and the heading
 } sent_t;
 
 typedef enum
@@ -431,7 +471,7 @@ static k_navstatus_t status;
 // its end: first to the point before it, then across to cross_to.
 static boolean cross_first;
 static k_vec2_t cross_to;
-static k_navtuning_t tuning = { 16.7, 1.5, 24.0, 11.25 };
+static k_navtuning_t tuning = { 16.7, 1.5, 24.0, 11.25, 160.0 };
 static action_t action;
 
 // Waiting dry (DRY_BACK): the waypoint where the route steps onto the floor
@@ -492,6 +532,10 @@ static sent_t sent[SENT_SIZE];
 // The way combat wants the player to face, for the command being built, or
 // NULL (K_Nav_BuildCommand).
 static const double *aim;
+
+// The heading after the command being built (LOOK_*): Steer's, else the
+// one before it, kept.
+static double steer_heading;
 
 // A fight holds the route (K_Nav_Pause).
 static boolean paused;
@@ -573,6 +617,12 @@ static int Round(double value)
     return (int) floor(value + 0.5);
 }
 
+// An angle brought into -pi..pi.
+static double Wrap(double angle)
+{
+    return atan2(sin(angle), cos(angle));
+}
+
 //
 // Prediction
 //
@@ -649,6 +699,23 @@ static boolean Predict(int tic, body_t *body)
         Step(body, entry->tic == t ? &entry->command : &idle);
     }
 
+    // The heading, as far off the facing as the last command left it -
+    // unless the facing was turned otherwise since (a teleport): then
+    // facing it (LOOK_*).
+    body->heading = body->angle;
+
+    if (tic > 0)
+    {
+        const sent_t *last = &sent[(tic - 1) % SENT_SIZE];
+        double off = Wrap(last->heading - last->angle);
+
+        if (last->tic == tic - 1 && fabs(Wrap(last->angle - body->angle)) < 1e-6
+         && fabs(off) > 1e-9)
+        {
+            body->heading = body->angle + off;
+        }
+    }
+
     return true;
 }
 
@@ -662,6 +729,8 @@ static void Record(int tic, const k_command_t *command, const body_t *before)
     entry->command = *command;
     entry->predicted.x = after.x;
     entry->predicted.y = after.y;
+    entry->angle = after.angle;
+    entry->heading = steer_heading;
 }
 
 // Called right after tic `gametic` ran.
@@ -1043,16 +1112,150 @@ static double ControlScale(double angle, double thrust_x, double thrust_y)
     return SDL_max(fabs(forward) / MAX_FORWARD, fabs(side) / MAX_SIDE);
 }
 
+
+// A turn in angleturn units. Demos recorded without -longtics store turns
+// in steps of 256.
+static int TurnCommand(double turn)
+{
+    int command = Round(turn * ANGLETURN_PER_RADIAN);
+
+    if (lowres_turn)
+    {
+        command = (int) floor((command + 128) / 256.0) * 256;
+    }
+
+    return command;
+}
+
+// Whether facing `angle`, forward and strafe within their limits (once
+// rounded) give LOOK_SHARE of the thrust (move_x, move_y), in moves.
+static boolean Delivers(double angle, double move_x, double move_y)
+{
+    return fabs(move_x * cos(angle) + move_y * sin(angle)) * LOOK_SHARE < MAX_FORWARD + 0.5
+        && fabs(move_x * sin(angle) - move_y * cos(angle)) * LOOK_SHARE < MAX_SIDE + 0.5;
+}
+
+// The facing nearest `view` from which LOOK_SHARE of the thrust (move_x,
+// move_y), in moves, is delivered, no more than `window` off the heading.
+// Those that deliver it make arcs round the thrust's way and its
+// opposite: out to where the strafe it takes reaches its limit, and for a
+// thrust beyond the forward limit, in from where forward reaches it. Off
+// them all, the nearest is one of their ends, or the heading, from which
+// the thrust was worked out.
+static double NearestDelivering(double view, double heading, double window, double move_x,
+                                double move_y)
+{
+    double size = sqrt(move_x * move_x + move_y * move_y) * LOOK_SHARE;
+    double way = atan2(move_y, move_x);
+    double ends[8];
+    double best = heading;
+    int count = 0;
+    int i;
+
+    if (size > MAX_SIDE)
+    {
+        double alpha = asin(MAX_SIDE / size);
+
+        ends[count++] = alpha;
+        ends[count++] = -alpha;
+        ends[count++] = K_PI - alpha;
+        ends[count++] = K_PI + alpha;
+    }
+
+    if (size > MAX_FORWARD)
+    {
+        double beta = acos(SDL_min(MAX_FORWARD / size, 1.0));
+
+        ends[count++] = beta;
+        ends[count++] = -beta;
+        ends[count++] = K_PI - beta;
+        ends[count++] = K_PI + beta;
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        double angle = way - ends[i];
+
+        if (Delivers(angle, move_x, move_y) && fabs(Wrap(angle - heading)) <= window
+         && fabs(Wrap(angle - view)) < fabs(Wrap(best - view)))
+        {
+            best = angle;
+        }
+    }
+
+    return best;
+}
+
+// Faces the player toward `look` - the heading, after this tic's turn, if
+// NULL - and splits the command's thrust, worked out facing the heading,
+// into forward and strafe from there, giving the same thrust (LOOK_*), or
+// with LOOK_SHARE below 1, at least that share of it, the way kept. In
+// step with the heading and with nothing to look at, the command stands
+// as it is.
+static void View(const body_t *body, double heading, const double *look, k_command_t *command)
+{
+    double want = look != NULL ? *look : heading;
+    double gain = look != NULL ? LOOK_GAIN : 1.0;
+    double rate = (look != NULL ? LOOK_TURN : tuning.max_turn) * K_PI / 180.0;
+    double window = LOOK_WINDOW * K_PI / 180.0;
+    double move_x = command->forward * cos(heading) + command->side * sin(heading);
+    double move_y = command->forward * sin(heading) - command->side * cos(heading);
+    double view, off, angle, forward, side, scale;
+
+    if (look == NULL && body->angle == body->heading)
+    {
+        return;
+    }
+
+    view = body->angle + SDL_max(-rate, SDL_min(gain * Wrap(want - body->angle), rate));
+    off = Wrap(view - heading);
+
+    if (fabs(off) > window)
+    {
+        view = heading + (off > 0.0 ? window : -window);
+    }
+
+    if (!Delivers(view, move_x, move_y))
+    {
+        view = NearestDelivering(view, heading, window, move_x, move_y);
+    }
+
+    // The turn applies before the thrust in the same tic.
+    command->turn = TurnCommand(Wrap(view - body->angle));
+    angle = body->angle + command->turn / ANGLETURN_PER_RADIAN;
+
+    // Facing the heading: its own forward and strafe.
+    if (fabs(Wrap(angle - heading)) < 1e-9)
+    {
+        return;
+    }
+
+    forward = move_x * cos(angle) + move_y * sin(angle);
+    side = move_x * sin(angle) - move_y * cos(angle);
+
+    // Beyond the controls (LOOK_SHARE, or the turn rounded): scaled down,
+    // the way kept.
+    scale = SDL_max(1.0, SDL_max(fabs(forward) / (MAX_FORWARD + 0.49),
+                                 fabs(side) / (MAX_SIDE + 0.49)));
+    command->forward = Round(forward / scale);
+    command->side = Round(side / scale);
+}
+
 // Thrusts whatever turns the momentum into the desired velocity
 // (desired_x, desired_y), and turns toward it - or toward the angle face,
 // if given. With drift_first, when that is more than the controls give,
 // the momentum across the desired way is cancelled first, and only what
 // is left speeds the player up along it; else both are scaled alike.
+// With no face, it is the heading that turns toward the velocity, and the
+// thrust is worked out facing it; the player faces toward `look` (NULL:
+// the heading) as far as that thrust allows (View).
 static void Steer(const body_t *body, double desired_x, double desired_y,
-                  const double *face, boolean drift_first, k_command_t *command)
+                  const double *face, boolean drift_first, const double *look,
+                  k_command_t *command)
 {
     double max_turn = (face != NULL ? ACTION_TURN : tuning.max_turn) * K_PI / 180.0;
     double desired = sqrt(desired_x * desired_x + desired_y * desired_y);
+    double from = face != NULL ? body->angle : body->heading;
     double turn = 0.0;
     double angle, thrust_x, thrust_y, forward, side, scale;
 
@@ -1066,69 +1269,68 @@ static void Steer(const body_t *body, double desired_x, double desired_y,
     // well.
     if (face != NULL || desired_x * desired_x + desired_y * desired_y > 0.25)
     {
-        turn = (face != NULL ? *face : atan2(desired_y, desired_x)) - body->angle;
-        turn = atan2(sin(turn), cos(turn));
+        turn = (face != NULL ? *face : atan2(desired_y, desired_x)) - from;
+        turn = Wrap(turn);
         turn = SDL_max(-max_turn, SDL_min(turn, max_turn));
     }
 
-    command->turn = Round(turn * ANGLETURN_PER_RADIAN);
-
-    // Demos recorded without -longtics store turns in steps of 256.
-    if (lowres_turn)
-    {
-        command->turn = (int) floor((command->turn + 128) / 256.0) * 256;
-    }
-
-    if (!body->onground)
-    {
-        return;
-    }
+    command->turn = TurnCommand(turn);
 
     // The turn applies before the thrust in the same tic.
-    angle = body->angle + command->turn / ANGLETURN_PER_RADIAN;
-    thrust_x = desired_x - body->momx;
-    thrust_y = desired_y - body->momy;
+    angle = from + command->turn / ANGLETURN_PER_RADIAN;
+    steer_heading = angle;
 
-    // Speeding up along the way waits for the drift across it; slowing
-    // down along it does not.
-    if (drift_first && desired > 1e-6 && ControlScale(angle, thrust_x, thrust_y) > 1.0)
+    if (body->onground)
     {
-        double ux = desired_x / desired, uy = desired_y / desired;
-        double along = thrust_x * ux + thrust_y * uy;
-        double across_x = thrust_x - along * ux, across_y = thrust_y - along * uy;
-        double low = 0.0, high = 1.0;
-        int i;
+        thrust_x = desired_x - body->momx;
+        thrust_y = desired_y - body->momy;
 
-        if (along > 0.0)
+        // Speeding up along the way waits for the drift across it; slowing
+        // down along it does not.
+        if (drift_first && desired > 1e-6 && ControlScale(angle, thrust_x, thrust_y) > 1.0)
         {
-            for (i = 0; i < 12; ++i)
+            double ux = desired_x / desired, uy = desired_y / desired;
+            double along = thrust_x * ux + thrust_y * uy;
+            double across_x = thrust_x - along * ux, across_y = thrust_y - along * uy;
+            double low = 0.0, high = 1.0;
+            int i;
+
+            if (along > 0.0)
             {
-                double f = (low + high) * 0.5;
+                for (i = 0; i < 12; ++i)
+                {
+                    double f = (low + high) * 0.5;
 
-                if (ControlScale(angle, across_x + along * f * ux, across_y + along * f * uy)
-                    > 1.0)
-                {
-                    high = f;
+                    if (ControlScale(angle, across_x + along * f * ux, across_y + along * f * uy)
+                        > 1.0)
+                    {
+                        high = f;
+                    }
+                    else
+                    {
+                        low = f;
+                    }
                 }
-                else
-                {
-                    low = f;
-                }
+
+                thrust_x = across_x + along * low * ux;
+                thrust_y = across_y + along * low * uy;
             }
-
-            thrust_x = across_x + along * low * ux;
-            thrust_y = across_y + along * low * uy;
         }
+
+        forward = (thrust_x * cos(angle) + thrust_y * sin(angle)) / THRUST_SCALE;
+        side = (thrust_x * sin(angle) - thrust_y * cos(angle)) / THRUST_SCALE;
+
+        // More thrust than the controls give: scale both down, keeping the
+        // direction.
+        scale = SDL_max(1.0, SDL_max(fabs(forward) / MAX_FORWARD, fabs(side) / MAX_SIDE));
+        command->forward = Round(forward / scale);
+        command->side = Round(side / scale);
     }
 
-    forward = (thrust_x * cos(angle) + thrust_y * sin(angle)) / THRUST_SCALE;
-    side = (thrust_x * sin(angle) - thrust_y * cos(angle)) / THRUST_SCALE;
-
-    // More thrust than the controls give: scale both down, keeping the
-    // direction.
-    scale = SDL_max(1.0, SDL_max(fabs(forward) / MAX_FORWARD, fabs(side) / MAX_SIDE));
-    command->forward = Round(forward / scale);
-    command->side = Round(side / scale);
+    if (face == NULL)
+    {
+        View(body, angle, look, command);
+    }
 }
 
 // Drives to `to` and stops there.
@@ -1142,12 +1344,12 @@ static void SteerToStop(const body_t *body, k_vec2_t to, const double *face,
 
     if (distance < 1e-6)
     {
-        Steer(body, 0.0, 0.0, face, false, command);
+        Steer(body, 0.0, 0.0, face, false, NULL, command);
         return;
     }
 
     Steer(body, (to.x - at.x) / distance * speed, (to.y - at.y) / distance * speed,
-          face, false, command);
+          face, false, NULL, command);
 }
 
 // Stays near `to`, without hurrying.
@@ -1164,7 +1366,7 @@ static void SteerToHold(const body_t *body, k_vec2_t to, const double *face,
         y *= HOLD_SPEED / length;
     }
 
-    Steer(body, x, y, face, false, command);
+    Steer(body, x, y, face, false, NULL, command);
 }
 
 // The route keeps its legs inside cells, but not clear of the corners
@@ -1583,7 +1785,57 @@ static void SteerJump(const body_t *body, int target, k_command_t *command)
     double back = SDL_max(-JUMP_LINE_SPEED, SDL_min(off * JUMP_LINE_GAIN, JUMP_LINE_SPEED));
 
     Steer(body, ux * tuning.max_speed + uy * back, uy * tuning.max_speed - ux * back,
-          NULL, true, command);
+          NULL, true, NULL, command);
+}
+
+// Where the player looks walking the route (LOOK_*): at the point
+// tuning.look_ahead on along it from the player, by the target and the
+// waypoints after it - not past one it slows for near an edge, waits at,
+// runs a jump or teleports from, nor where the target may not go yet
+// (Skippable). The facing itself (held) when that point is within
+// LOOK_NEAR; NULL when the view is off (look_ahead 0).
+static const double *RouteLook(const body_t *body, int target, double *look)
+{
+    k_vec2_t at = { body->x, body->y }, from = at, to = at;
+    double left = tuning.look_ahead;
+    int limit = TargetLimit();
+    int k;
+
+    if (left <= 0.0)
+    {
+        return NULL;
+    }
+
+    for (k = target; k < path.num_points; ++k)
+    {
+        double length;
+
+        to = path.points[k];
+        length = Distance(from, to);
+
+        if (length >= left)
+        {
+            to.x = from.x + (to.x - from.x) * left / length;
+            to.y = from.y + (to.y - from.y) * left / length;
+            break;
+        }
+
+        left -= length;
+        from = to;
+
+        if (!Skippable(k, limit))
+        {
+            break;
+        }
+    }
+
+    if (Distance(at, to) < LOOK_NEAR)
+    {
+        return &body->angle;
+    }
+
+    *look = atan2(to.y - at.y, to.x - at.x);
+    return look;
 }
 
 static void SteerAlongRoute(const body_t *body, k_command_t *command)
@@ -1593,8 +1845,10 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
     k_vec2_t at = { body->x, body->y };
     // Under a crusher, facing the way: full speed, as it was timed
     // (strafing alone tops out at 13.3 units a tic).
-    const double *face = crusher_run >= 0 || UnderCrusher() ? NULL : aim;
-    double distance, speed, vx, vy, jump_face;
+    boolean crusher = crusher_run >= 0 || UnderCrusher();
+    const double *face = crusher ? NULL : aim;
+    const double *view;
+    double distance, speed, vx, vy, jump_face, look;
     k_vec2_t steer_to, pass;
     boolean steady;
 
@@ -1609,7 +1863,7 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
     // Just landed from a jump: stop first.
     if (jump_phase == JUMP_SETTLE)
     {
-        Steer(body, 0.0, 0.0, aim, false, command);
+        Steer(body, 0.0, 0.0, aim, false, NULL, command);
         return;
     }
 
@@ -1620,7 +1874,7 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
         double wiggle_speed = leveltime < wiggle_hold ? 0.0 : tuning.max_speed;
 
         Steer(body, wiggle_dir.x * wiggle_speed, wiggle_dir.y * wiggle_speed, aim, false,
-              command);
+              NULL, command);
         return;
     }
 
@@ -1645,7 +1899,7 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
         vx = unstick_dir.x * UNSTICK_SPEED;
         vy = unstick_dir.y * UNSTICK_SPEED;
         AvoidWalls(body, &vx, &vy);
-        Steer(body, vx, vy, aim, false, command);
+        Steer(body, vx, vy, aim, false, NULL, command);
         return;
     }
 
@@ -1695,6 +1949,10 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
         distance = SDL_max(Distance(at, pass), distance);
     }
 
+    // Looking down the route, strafing where it bends and round what is in
+    // the way; near an edge and under a crusher, facing the way (LOOK_*).
+    view = steady || crusher ? NULL : RouteLook(body, target, &look);
+
     if (distance > 1e-6)
     {
         double toward = SDL_max(Distance(at, steer_to), 1e-6);
@@ -1703,11 +1961,11 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
         vy = (steer_to.y - at.y) / toward * speed;
         AvoidWalls(body, &vx, &vy);
         AvoidBlocks(body, steer_to, &vx, &vy);
-        Steer(body, vx, vy, face, steady, command);
+        Steer(body, vx, vy, face, steady, view, command);
     }
     else
     {
-        Steer(body, 0.0, 0.0, face, steady, command);
+        Steer(body, 0.0, 0.0, face, steady, view, command);
     }
 }
 
@@ -1968,6 +2226,7 @@ int K_Nav_Simulate(double vx, double vy, const double *face, int tics, k_vec2_t 
     body.momx = pose.momx;
     body.momy = pose.momy;
     body.angle = pose.angle;
+    body.heading = pose.angle;
     body.onground = pose.onground != 0;
     body.frozen = pose.frozen;
     body.floor = pose.floor;
@@ -1981,15 +2240,21 @@ int K_Nav_Simulate(double vx, double vy, const double *face, int tics, k_vec2_t 
 
         if (entry->tic == tic)
         {
+            double off = Wrap(entry->heading - entry->angle);
+
             command = entry->command;
+            Step(&body, &command);
+            body.heading = fabs(off) > 1e-9 ? body.angle + off : body.angle;
         }
         else
         {
             memset(&command, 0, sizeof(command));
-            Steer(&body, vx, vy, face, false, &command);
+            steer_heading = body.heading;
+            Steer(&body, vx, vy, face, false, NULL, &command);
+            Step(&body, &command);
+            body.heading = steer_heading;
         }
 
-        Step(&body, &command);
         at[t].x = body.x;
         at[t].y = body.y;
     }
@@ -2009,6 +2274,8 @@ void K_Nav_BuildCommand(int tic, const double *aim_angle, k_command_t *command)
         return;
     }
 
+    steer_heading = body.heading;
+
     if (status.state == K_NAV_DRIVING)
     {
         if (action.kind != K_ACTION_NONE)
@@ -2023,10 +2290,11 @@ void K_Nav_BuildCommand(int tic, const double *aim_angle, k_command_t *command)
     else if (aim != NULL)
     {
         // Standing still, it can still face where combat wants.
-        Steer(&body, 0.0, 0.0, aim, false, command);
+        Steer(&body, 0.0, 0.0, aim, false, NULL, command);
     }
 
     Record(tic, command, &body);
+
 }
 
 void K_Nav_BuildMoveCommand(int tic, double vx, double vy, const double *aim_angle,
@@ -2043,11 +2311,12 @@ void K_Nav_BuildMoveCommand(int tic, double vx, double vy, const double *aim_ang
         return;
     }
 
+    steer_heading = body.heading;
     ahead.x = body.x + vx * 8.0;
     ahead.y = body.y + vy * 8.0;
     AvoidWalls(&body, &vx, &vy);
     AvoidBlocks(&body, ahead, &vx, &vy);
-    Steer(&body, vx, vy, aim, false, command);
+    Steer(&body, vx, vy, aim, false, NULL, command);
     Record(tic, command, &body);
 }
 

@@ -54,6 +54,9 @@ typedef struct
     double advance_radius;  // a waypoint on the way counts as reached this
                             // close
     double max_turn;        // degrees per tic
+    double look_ahead;      // walking the route, the player looks at the
+                            // point this far on along it, strafing where
+                            // it bends; 0: it faces the way it steers
 } k_navtuning_t;
 
 typedef struct

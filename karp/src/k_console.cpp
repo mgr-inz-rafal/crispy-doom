@@ -1757,6 +1757,7 @@ static void DrawDriving(void)
     static const double min_braking = 0.3, max_braking = 3.0;
     static const double min_radius = 4.0, max_radius = 64.0;
     static const double min_turn = 1.0, max_turn = 45.0;
+    static const double min_look = 0.0, max_look = 320.0;
 
     ImGui::PushItemWidth(-FLT_MIN);
     ImGui::TextUnformatted("Top speed");
@@ -1784,6 +1785,17 @@ static void DrawDriving(void)
     ImGui::TextUnformatted("Turn rate");
     ImGui::SliderScalar("##turn", ImGuiDataType_Double, &tuning->max_turn,
                         &min_turn, &max_turn, "%.1f degrees/tic");
+    ImGui::TextUnformatted("Look ahead");
+    ImGui::SliderScalar("##look", ImGuiDataType_Double, &tuning->look_ahead,
+                        &min_look, &max_look, "%.0f units");
+
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Walking the route, the player looks at the point this "
+                          "far on along it, strafing where the way bends. The way "
+                          "it moves stays the same. 0 faces the way it steers.");
+    }
+
     ImGui::PopItemWidth();
 }
 
