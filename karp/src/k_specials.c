@@ -739,6 +739,50 @@ int K_Specials_Bosses(k_boss_t *bosses, int max)
     return SDL_min(count, max);
 }
 
+// Dead monsters of a kind: their corpses.
+static int DeadMonsters(int type)
+{
+    const thinker_t *thinker;
+    int count = 0;
+
+    for (thinker = thinkercap.next; thinker != &thinkercap; thinker = thinker->next)
+    {
+        const mobj_t *mo = (const mobj_t *) thinker;
+
+        if (thinker->function.acp1 == (actionf_p1) P_MobjThinker
+         && mo->type == (mobjtype_t) type && mo->health <= 0)
+        {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+// A_BossDeath's G_ExitLevel (E2M8, E3M8) once the last of the kind is dead;
+// A_BrainDie's (Doom II MAP30) once the boss brain is.
+int K_Specials_BossEnding(void)
+{
+    k_boss_t bosses[4];
+    int count = K_Specials_Bosses(bosses, arrlen(bosses)), i;
+
+    if (gamemode == commercial && gamemap == 30)
+    {
+        return DeadMonsters(MT_BOSSBRAIN) > 0;
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        if (bosses[i].tag == 0 && K_Specials_FindMonsters(bosses[i].type, NULL, 0) == 0
+         && DeadMonsters(bosses[i].type) > 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 int K_Specials_FindMonsters(int type, k_vec2_t *at, int max)
 {
     const thinker_t *thinker;

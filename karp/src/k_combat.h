@@ -78,6 +78,8 @@ typedef struct
     k_vec2_t duck_spot;     // ducking: to where
     int barrel;             // shooting a barrel, at barrel_at
     k_vec2_t barrel_at;
+    int volley;             // a rocket volley at a pack: how many in it, 0
+                            // none
     int threats;            // projectiles and shots wound up for that could
                             // reach the player (k_threat.h)
     int dodges;             // stepped out of their way out of a fight, this
@@ -214,6 +216,10 @@ const char *K_Combat_KindName(int type);
 // What a fight with a kind of monster takes in health, roughly; 0 for one
 // never fought (Commander Keen).
 double K_Combat_KindCost(int type);
+
+// Whether a kind of monster is of the weak tier: zombiemen, shotgun guys,
+// chaingunners, SS, imps, lost souls, demons, spectres.
+int K_Combat_Weak(int type);
 
 // What a monster (by its place in this tic's list) is counted at where a
 // route or an item is judged: its kind's cost, four times that for a

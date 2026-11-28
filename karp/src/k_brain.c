@@ -6490,6 +6490,32 @@ void K_Brain_RequestGoto(double x, double y)
     PlanGoal(goal);
 }
 
+// The level ending with a boss's death (k_specials.h: K_Specials_BossEnding
+// - E2M8, E3M8, MAP30): nothing more to do while it dies but stay put - not
+// on for an item gone for in the fight (the user, E2M8: the overlay said
+// "idle", and the bot, 5 health left, ran on for the soulsphere). Every goal
+// above the exit dropped once, the route and any run out of the fight with
+// them; combat still looks after the player.
+static void StayForBossEnding(void)
+{
+    if (depth > 1 || (depth == 1 && (goals[0].type != GOAL_EXIT || goals[0].planned)))
+    {
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "the boss's death ends the level - %d goals dropped, "
+              "staying put", goals[0].type == GOAL_EXIT ? depth - 1 : depth);
+        depth = goals[0].type == GOAL_EXIT ? 1 : 0;
+
+        if (depth > 0)
+        {
+            goals[0].planned = false;
+            M_StringCopy(goals[0].note, "the boss's death ends the level - staying put",
+                         sizeof(goals[0].note));
+        }
+
+        K_Nav_Clear();
+        K_Combat_Escape(NULL);
+    }
+}
+
 void K_Brain_Tick(void)
 {
     goal_t *goal;
@@ -6498,6 +6524,13 @@ void K_Brain_Tick(void)
 
     health_ring[leveltime % FALL_TICS] = (int) K_Map_PlayerHealth();
     TrackArrival();
+
+    if (K_Specials_BossEnding())
+    {
+        StayForBossEnding();
+        return;
+    }
+
     UpdatePassing();
     UpdateEscape();
     UpdateSweep();
@@ -6860,61 +6893,61 @@ static void TriggerKind(const goal_t *goal, int *opens, int *worked)
             : K_WORKED_WALK;
 }
 
-// A goal as a purpose: the exit in the sweep before it as the sweep, an item
-// fetched in it flagged so; an item run for out of a fight, an escape. A
-// switch or barrels alone on the list, as themselves.
-static void Purpose(const goal_t *goal, k_activity_t *activity)
+// A goal as the overlay puts it: kind, detail, flag and name (k_activity_t)
+// - the exit in the sweep before it as the sweep while something on top is
+// fetched; an item run for out of a fight, an escape.
+static void Purpose(const goal_t *goal, boolean fetching, k_actkind_t *kind, int *detail,
+                    int *flag, const char **name)
 {
     const k_item_t *item;
 
     switch (goal->type)
     {
         case GOAL_GOTO:
-            activity->kind = goal->fallback ? K_ACT_FALLBACK : K_ACT_NONE;
+            *kind = goal->fallback ? K_ACT_FALLBACK : K_ACT_NONE;
             break;
 
         case GOAL_EXIT:
-            activity->kind = sweep_since > 0 ? K_ACT_LOOT : K_ACT_EXIT;
-            activity->detail = exit_kind == 1 ? 1 : exit_kind == 0 ? 0 : -1;
+            *kind = sweep_since > 0 && fetching ? K_ACT_LOOT : K_ACT_EXIT;
+            *detail = exit_kind == 1 ? 1 : exit_kind == 0 ? 0 : -1;
             break;
 
         case GOAL_ITEM:
             item = K_Items_Get(goal->param);
-            activity->kind = item->escape ? K_ACT_ESCAPE : K_ACT_ITEM;
-            activity->detail = item->kind;
-            activity->flag = sweep_since > 0;
-            activity->name = item->name;
+            *kind = item->escape ? K_ACT_ESCAPE : K_ACT_ITEM;
+            *detail = item->kind;
+            *name = item->name;
             break;
 
         case GOAL_PLACE:
-            activity->kind = places[goal->param].sector >= 0 ? K_ACT_SECRET : K_ACT_EXPLORE;
+            *kind = K_ACT_NONE;
             break;
 
         case GOAL_KEY:
-            activity->kind = K_ACT_KEY;
-            activity->detail = goal->param;
+            *kind = K_ACT_KEY;
+            *detail = goal->param;
             break;
 
         case GOAL_TRIGGER:
-            activity->kind = K_ACT_TRIGGER;
-            TriggerKind(goal, &activity->detail, &activity->flag);
+            *kind = K_ACT_TRIGGER;
+            TriggerKind(goal, detail, flag);
             break;
 
         case GOAL_BARREL:
-            activity->kind = K_ACT_BARREL;
+            *kind = K_ACT_BARREL;
             break;
 
         case GOAL_KILL:
-            activity->kind = K_ACT_BOSS;
-            activity->detail = goal->param;
-            activity->flag = goal->chase;
-            activity->name = K_Combat_KindName(goal->param);
+            *kind = K_ACT_BOSS;
+            *detail = goal->param;
+            *flag = goal->chase;
+            *name = K_Combat_KindName(goal->param);
             break;
 
         case GOAL_TELEFRAG:
-            activity->kind = K_ACT_TELEFRAG;
-            activity->detail = goal->victim;
-            activity->name = K_Combat_KindName(goal->victim);
+            *kind = K_ACT_TELEFRAG;
+            *detail = goal->victim;
+            *name = K_Combat_KindName(goal->victim);
             break;
     }
 }
@@ -6936,67 +6969,104 @@ static boolean FixWorked(const goal_t *goal)
             || nav->action == K_ACTION_USE || nav->action == K_ACTION_SHOOT);
 }
 
-// A detour of less than SHOWN_DETOUR (about a second's run; not a secret,
-// nor a run out of a fight) is no purpose of its own: the goal under it is
-// what the player is after (the user, E2M1: "exploring the level", then
-// "replenishing ammo" on the last stretch to the blue key - an area 35 off
-// the way, and clips 32 to 89 off it, by the key).
+// An area less than SHOWN_DETOUR off the way (about a second's run) is not
+// exploring: the player is on its way to the goal under it (the user, E2M1:
+// "exploring the level", then "replenishing ammo" on the last stretch to the
+// blue key - an area 35 off the way, and clips 32 to 89 off it, by the key).
+// A secret always is.
 #define SHOWN_DETOUR 768.0
-
-static boolean SmallDetour(const goal_t *goal)
-{
-    return goal->detour < SHOWN_DETOUR
-        && ((goal->type == GOAL_ITEM && !K_Items_Get(goal->param)->escape)
-            || (goal->type == GOAL_PLACE && places[goal->param].sector < 0));
-}
 
 void K_Brain_Activity(k_activity_t *activity)
 {
-    int i, top = -1;
+    int i, top_fix = -1;
+    boolean fetching = false;   // an item or place on top of the goal
+    k_actkind_t kind;
 
     memset(activity, 0, sizeof(*activity));
     activity->kind = K_ACT_NONE;
     activity->detail = -1;
-    activity->fix = K_ACT_NONE;
+    activity->exploring = K_EXPLORING_NONE;
+    activity->sub = K_ACT_NONE;
+    activity->sub_detail = -1;
+
+    if (K_Specials_BossEnding())
+    {
+        activity->kind = K_ACT_IDLE;
+        return;
+    }
 
     for (i = depth - 1; i >= 0; --i)
     {
         const goal_t *goal = &goals[i];
 
-        if ((goal->type == GOAL_GOTO && !goal->fallback) || (i > 0 && SmallDetour(goal)))
+        switch (goal->type)
         {
-            continue;
-        }
-
-        // The fix on top, if worked now; the purpose is under it.
-        if (goal->type == GOAL_TRIGGER || goal->type == GOAL_BARREL)
-        {
-            if (top < 0)
-            {
-                top = i;
-
-                if (FixWorked(goal))
+            case GOAL_GOTO:
+                if (goal->fallback)
                 {
-                    activity->fix = goal->type == GOAL_TRIGGER ? K_ACT_TRIGGER : K_ACT_BARREL;
+                    activity->kind = K_ACT_FALLBACK;
+                    return;
+                }
+                continue;
 
-                    if (goal->type == GOAL_TRIGGER)
+            case GOAL_PLACE:
+                fetching = true;
+
+                if (activity->exploring == K_EXPLORING_NONE)
+                {
+                    activity->exploring = places[goal->param].sector >= 0
+                                        ? K_EXPLORING_SECRET
+                                        : goal->detour >= SHOWN_DETOUR ? K_EXPLORING_AREA
+                                        : K_EXPLORING_NONE;
+                }
+                continue;
+
+            // The fix on top, if worked now; else what it is for shows.
+            case GOAL_TRIGGER:
+            case GOAL_BARREL:
+                if (top_fix < 0)
+                {
+                    top_fix = i;
+
+                    if (activity->sub == K_ACT_NONE && FixWorked(goal))
                     {
-                        TriggerKind(goal, &activity->fix_detail, &activity->fix_flag);
+                        Purpose(goal, false, &activity->sub, &activity->sub_detail,
+                                &activity->sub_flag, &activity->sub_name);
                     }
                 }
-            }
+                continue;
 
-            continue;
+            case GOAL_ITEM:
+                fetching = true;
+                // fall through
+
+            case GOAL_TELEFRAG:
+                if (activity->sub == K_ACT_NONE)
+                {
+                    Purpose(goal, false, &activity->sub, &activity->sub_detail,
+                            &activity->sub_flag, &activity->sub_name);
+                }
+                continue;
+
+            default:
+                Purpose(goal, fetching, &activity->kind, &activity->detail, &activity->flag,
+                        &activity->name);
+                return;
         }
-
-        Purpose(goal, activity);
-        return;
     }
 
-    // Only fixes: the one on top is the purpose.
-    if (top >= 0)
+    // No goal of its own: a switch or barrels alone on the list are, not
+    // also the subgoal.
+    if (top_fix >= 0)
     {
-        Purpose(&goals[top], activity);
+        Purpose(&goals[top_fix], false, &kind, &activity->detail, &activity->flag,
+                &activity->name);
+        activity->kind = kind;
+
+        if (activity->sub == kind)
+        {
+            activity->sub = K_ACT_NONE;
+        }
     }
 }
 

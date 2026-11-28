@@ -9117,6 +9117,7 @@ void K_Combat_Tick(int driving)
         status.sawing = false;
         DropBarrel();
         status.barrel = false;
+        status.volley = 0;
         M_StringCopy(status.text, "dead", sizeof(status.text));
         return;
     }
@@ -9155,6 +9156,7 @@ void K_Combat_Tick(int driving)
     }
 
     status.barrel = barrel_target >= 0;
+    status.volley = volley ? volley_count : 0;
 
     if (ducking)
     {
@@ -9995,6 +9997,11 @@ const char *K_Combat_KindName(int type)
 double K_Combat_KindCost(int type)
 {
     return Kind(type)->cost;
+}
+
+int K_Combat_Weak(int type)
+{
+    return SpawnHealth(type) <= WEAK_HEALTH;
 }
 
 double K_Combat_MonsterCost(int index)

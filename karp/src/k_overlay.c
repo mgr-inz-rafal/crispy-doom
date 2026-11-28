@@ -13,18 +13,24 @@
 //	read from the IWAD (STCFN), in the logo lettering's lime, outlined in
 //	black, at a whole multiple of its pixels.
 //
-//	The line is coarse and steady (the user: it cannot flicker, and needs
-//	far less than the console says): what the bot is after (k_brain.h:
-//	k_activity_t) - the key, the shotgun, the exit - not the switch or the
-//	doors on the way there; a switch only while it is worked ("opening a
-//	door with a switch"), barrels while shot at; fights while there is
-//	something to fight - with the chainsaw chosen for it, one of its own
-//	lines (an easter egg) - runs out of them and falls back over all that. A
-//	new line shows once it has held for a moment (ENTER_MS and the like:
-//	passing pickups never show), and a line shown stays at least SHOW_MS (a
-//	switch's SHOW_FIX_MS) while it is still true; once what it says is
-//	over, the next shows at once (ENTER_OVER_MS), as do a run out of a
-//	fight, a fall back, the level's end or the player's death. Short, so the line is a
+//	Two lines, coarse (the user: they cannot flicker, and need far less than
+//	the console says; two levels, 2026-11-28, after one line was mostly
+//	"fighting monsters" and "collecting loot"). The goal's, steady: what
+//	the bot is after (k_brain.h: k_activity_t) - a key, the exit, the loot
+//	before it, a boss - "exploring while" it while an explorer's place is
+//	gone to on the way; a run out of a fight and a fall back over it. Under
+//	it, smaller and quicker, the subgoal's: a fight - with the chainsaw
+//	chosen for it, one of its own lines (an easter egg) - a hold, a switch
+//	while it is worked ("opening a door with a switch"), barrels while shot
+//	at, a lift waited for or ridden, an item fetched; nothing shown when
+//	there is none.
+//
+//	A new line shows once it has held for a moment (ENTER_MS and the like:
+//	passing pickups never show; the goal's ENTER_GOAL_MS), and a line shown
+//	stays at least SHOW_MS (a switch's SHOW_FIX_MS, the goal's SHOW_GOAL_MS)
+//	while it is still true; once what it says is over, the next shows at
+//	once (ENTER_OVER_MS), as do a run out of a fight, a fall back, the
+//	level's end or the player's death. Short, so the subgoal's line is a
 //	second behind the game at most - a little shaky rather than stale (the
 //	user). Lines cross-fade. Each line shown is logged, to count the
 //	changes.
@@ -84,17 +90,30 @@
 #define LINE_G 255
 #define LINE_B 0
 
+// The subgoal's line under it: its gap, a share of the picture's height;
+// the picture's height for each whole multiple of the font's pixels (3 at
+// 1080, 3/5 of the goal's); a light grey (the user: the eye reads the
+// goal's first).
+#define SUB_GAP 0.006
+#define SUB_STEP 360
+#define SUB_R 230
+#define SUB_G 230
+#define SUB_B 230
+
 // Doom's HUD font (hu_stuff.c: HU_FONTSTART to HU_FONTEND, a space 4 wide).
 #define FONT_FIRST '!'
 #define FONT_LAST '_'
 #define FONT_COUNT (FONT_LAST - FONT_FIRST + 1)
 #define FONT_SPACE 4
 
-// How long a new line holds before it shows: most, an item fetched (passing
-// pickups never show), a switch or barrels worked, a fight, a run out of
-// one or a fall back, the level over or the player dead. Short: the line a
-// second behind the game at most (the user: rather a little shaky than
-// "fighting monsters" for seconds after the last imp died).
+// How long a new line holds before it shows: the goal's (steady: a place
+// begun or done, an item's detour, settle first); and the subgoal's - most,
+// an item fetched (passing pickups never show), a switch, barrels or a lift
+// worked, a fight - a run out of one or a fall back, the level over or the
+// player dead. Short: the subgoal's line a second behind the game at most
+// (the user: rather a little shaky than "fighting monsters" for seconds
+// after the last imp died).
+#define ENTER_GOAL_MS 1500
 #define ENTER_MS 700
 #define ENTER_ITEM_MS 1200
 #define ENTER_FIX_MS 500
@@ -109,11 +128,17 @@
 #define ENTER_OVER_MS 200
 
 // How long a line shown stays at least, but for an urgent one (a run out
-// of a fight, a fall back, the level over, the player dead): most, and a
-// switch's or barrels' (gone soon after the work, not over the run on - the
-// user: "opening..." stayed while the bot ran on through a corridor).
+// of a fight, a fall back, the level over, the player dead): the goal's,
+// most, and a switch's, barrels' or lift's (gone soon after the work, not
+// over the run on - the user: "opening..." stayed while the bot ran on
+// through a corridor).
+#define SHOW_GOAL_MS 3000
 #define SHOW_MS 1500
 #define SHOW_FIX_MS 1000
+
+// The least a line shown stays, even once what it says is over, but for an
+// urgent one (a clip picked up 0.1 s after its line showed flashed it).
+#define SHOW_LEAST_MS 800
 
 // The cross-fade; how recent a fight makes a run for health one out of it.
 #define FADE_MS 250
@@ -162,12 +187,33 @@ static SDL_Texture *logo_texture;
 static int logo_texture_w, logo_texture_h;
 static SDL_Texture *font_texture;
 
-static char shown[LINE_LEN];        // the line on screen, since when, for
-static Uint32 shown_since;          // how long at least
-static Uint32 shown_stay;
-static char fading[LINE_LEN];       // the one before, fading out
-static char pending[LINE_LEN];      // the one that would follow, since when
-static Uint32 pending_since;
+// A line of the overlay: the goal's, or the subgoal's under it.
+typedef struct
+{
+    const char *name;               // for the log
+    char shown[LINE_LEN];           // the line on screen, since when, for
+    Uint32 shown_since;             // how long at least
+    Uint32 shown_stay;
+    char shown_base[LINE_LEN];      // what it says undecorated (GoalLine)
+    char fading[LINE_LEN];          // the one before, fading out
+    char pending[LINE_LEN];         // the one that would follow, since when
+    Uint32 pending_since;
+} slot_t;
+
+// The line wanted in a slot now.
+typedef struct
+{
+    boolean say;                    // false for no say: the line shown stays
+    char text[LINE_LEN];            // "" hides the line
+    char base[LINE_LEN];            // undecorated
+    int enter;                      // how long it must hold before it shows
+    int stay;                       // how long it stays once shown
+    boolean urgent;                 // it may cut the line shown short
+    boolean live;                   // the line shown is still true
+} want_t;
+
+static slot_t goal_slot = { "overlay" };
+static slot_t sub_slot = { "overlay below" };
 static Uint32 fought_at;            // when last in a fight; 0 never
 
 static int saw_order[arrlen(saw_lines)];    // the chainsaw lines to come
@@ -434,27 +480,16 @@ static void Bosses(int kind, const char *name, char *buf, int len)
     }
 }
 
-// An item fetched, by what it is; in the sweep before the exit, the small
-// things - ammo, health but for the spheres and berserk, armour bonuses -
-// as loot (the user: "collecting loot" when the collecting starts, not for
-// the first shotgun at a level's start, E1M1's exit counting as near).
-static void ItemLine(const k_activity_t *activity, char *buf, int len, int *enter)
+// An item fetched, by what it is (k_itemkind_t): the spheres and berserk by
+// name, other health as health.
+static void ItemLine(int kind, const char *name, char *buf, int len)
 {
-    const char *name = activity->name != NULL ? activity->name : "";
-    boolean big = !strcmp(name, "soulsphere") || !strcmp(name, "megasphere")
-               || !strcmp(name, "berserk");
+    boolean big;
 
-    *enter = ENTER_ITEM_MS;
+    name = name != NULL ? name : "";
+    big = !strcmp(name, "soulsphere") || !strcmp(name, "megasphere") || !strcmp(name, "berserk");
 
-    if (activity->flag
-     && (activity->detail == K_ITEM_AMMO || (activity->detail == K_ITEM_HEALTH && !big)
-         || !strcmp(name, "armour bonus")))
-    {
-        M_StringCopy(buf, "COLLECTING LOOT", len);
-        return;
-    }
-
-    switch (activity->detail)
+    switch (kind)
     {
         case K_ITEM_HEALTH:
             if (big)
@@ -518,83 +553,133 @@ static void TriggerLine(int opens, int worked, char *buf, int len)
     }
 }
 
-// The goal worked on, read for its purpose; false for none.
-static boolean GoalLine(const k_activity_t *activity, char *buf, int len, int *enter)
+// The goal's line - what the player is after - and its base, the line
+// undecorated: while an explorer's place is gone to on the way to a key or
+// the exit, "exploring while" getting it (the user, 2026-11-28); in the
+// sweep before the exit, exploring before leaving; with no goal under the
+// place, exploring the level. The goal is the same while the base is.
+// False for none.
+static boolean GoalLine(const k_activity_t *activity, char *buf, char *base, int len)
 {
     static const char *keys[] = { "BLUE", "YELLOW", "RED" };
+    boolean exploring = activity->exploring != K_EXPLORING_NONE;
     char bosses[64];
 
     switch (activity->kind)
     {
         case K_ACT_NONE:
-        case K_ACT_FALLBACK:
-            return false;
+            if (!exploring)
+            {
+                return false;
+            }
+
+            M_StringCopy(base, "EXPLORING THE LEVEL", len);
+            M_StringCopy(buf, base, len);
+            return true;
 
         case K_ACT_EXIT:
-            M_StringCopy(buf, activity->detail == 1 ? "GOING TO THE SECRET EXIT"
-                                                    : "GOING TO THE EXIT", len);
+            M_StringCopy(base, activity->detail == 1 ? "GOING TO THE SECRET EXIT"
+                                                     : "GOING TO THE EXIT", len);
             break;
 
         case K_ACT_LOOT:
-            M_StringCopy(buf, "COLLECTING LOOT", len);
-            break;
-
-        case K_ACT_EXPLORE:
-            M_StringCopy(buf, "EXPLORING THE LEVEL", len);
-            break;
-
-        case K_ACT_SECRET:
-            M_StringCopy(buf, "LOOKING FOR A SECRET", len);
-            break;
+            M_StringCopy(base, "COLLECTING LOOT", len);
+            M_StringCopy(buf, exploring ? "EXPLORING BEFORE LEAVING" : base, len);
+            return true;
 
         case K_ACT_KEY:
-            M_snprintf(buf, len, "GETTING THE %s KEY",
+            M_snprintf(base, len, "GETTING THE %s KEY",
                        activity->detail >= 0 && activity->detail < (int) arrlen(keys)
                        ? keys[activity->detail] : "");
             break;
 
+        // Alone on the list: the switch or barrels the way needs.
         case K_ACT_TRIGGER:
-            TriggerLine(activity->detail, activity->flag, buf, len);
-            break;
-
-        case K_ACT_ITEM:
-        case K_ACT_ESCAPE:
-            ItemLine(activity, buf, len, enter);
-            break;
+            TriggerLine(activity->detail, activity->flag, base, len);
+            M_StringCopy(buf, base, len);
+            return true;
 
         case K_ACT_BARREL:
-            M_StringCopy(buf, "CLEARING BARRELS FROM THE WAY", len);
-            break;
+            M_StringCopy(base, "CLEARING BARRELS FROM THE WAY", len);
+            M_StringCopy(buf, base, len);
+            return true;
 
         case K_ACT_BOSS:
             if (activity->flag)
             {
-                M_snprintf(buf, len, "CHASING THE %s", activity->name);
+                M_snprintf(base, len, "CHASING THE %s", activity->name);
             }
             else
             {
                 Bosses(activity->detail, activity->name, bosses, sizeof(bosses));
-                M_snprintf(buf, len, "HUNTING %s", bosses);
+                M_snprintf(base, len, "HUNTING %s", bosses);
             }
-            break;
 
-        case K_ACT_TELEFRAG:
-            M_snprintf(buf, len, "TELEFRAGGING THE %s", activity->name);
-            break;
+            M_StringCopy(buf, base, len);
+            return true;
+
+        default:
+            return false;
+    }
+
+    // A key or the exit.
+    if (exploring)
+    {
+        M_snprintf(buf, len, "EXPLORING WHILE %s", base);
+    }
+    else
+    {
+        M_StringCopy(buf, base, len);
     }
 
     return true;
 }
 
+// The toughest kind of monster in the fight, not of the weak tier (k_combat.h:
+// K_Combat_Weak) - of the target, and those seen awake after the player -
+// and how many of that kind are awake after the player; -1 for none.
+static int ToughKind(const k_combatstatus_t *combat, int *count)
+{
+    int i, kind = -1;
+    double cost = 0.0;
+
+    *count = 0;
+
+    for (i = 0; i < K_Combat_MonsterCount(); ++i)
+    {
+        const k_monster_t *monster = K_Combat_Monster(i);
+
+        if ((i == combat->target || (monster->visible && monster->awake && !monster->infighting))
+         && !K_Combat_Weak(monster->type) && K_Combat_KindCost(monster->type) > cost)
+        {
+            kind = monster->type;
+            cost = K_Combat_KindCost(monster->type);
+        }
+    }
+
+    for (i = 0; kind >= 0 && i < K_Combat_MonsterCount(); ++i)
+    {
+        const k_monster_t *monster = K_Combat_Monster(i);
+
+        *count += monster->type == kind
+               && (i == combat->target || (monster->awake && !monster->infighting));
+    }
+
+    return kind;
+}
+
 // A fight going on: a boss on the player, or the kind the map needs dead
-// fought, by name; outmatched, from cover; else monsters.
+// fought, by name; a rocket volley; outmatched, from cover; a monster
+// tougher than the weak tier by its kind (the user, 2026-11-28: "fighting
+// monsters", and its own line for the tougher ones); else monsters.
 static void FightLine(const k_activity_t *activity, char *buf, int len)
 {
     const k_combatstatus_t *combat = K_Combat_GetStatus();
     const k_monster_t *target = combat->target >= 0 && combat->target < K_Combat_MonsterCount()
                               ? K_Combat_Monster(combat->target) : NULL;
-    int boss = K_Combat_Boss();
+    int boss = K_Combat_Boss(), tough, count;
     char bosses[64];
+    const char *name;
 
     if (boss >= 0)
     {
@@ -605,13 +690,61 @@ static void FightLine(const k_activity_t *activity, char *buf, int len)
         Bosses(activity->detail, activity->name, bosses, sizeof(bosses));
         M_snprintf(buf, len, "FIGHTING %s", bosses);
     }
+    else if (combat->volley > 0)
+    {
+        M_snprintf(buf, len, "ROCKET VOLLEY AT A PACK OF %d", combat->volley);
+    }
     else if (K_Combat_Outmatched())
     {
         M_StringCopy(buf, "OUTNUMBERED - FIGHTING FROM COVER", len);
     }
+    else if ((tough = ToughKind(combat, &count)) >= 0)
+    {
+        name = K_Combat_KindName(tough);
+
+        if (count > 1)
+        {
+            Plural(name, bosses, sizeof(bosses));
+            M_snprintf(buf, len, "FIGHTING %s", bosses);
+        }
+        else
+        {
+            M_snprintf(buf, len, "FIGHTING %s %s",
+                       name[0] != '\0' && strchr("aeiou", name[0]) != NULL ? "AN" : "A", name);
+        }
+    }
     else
     {
         M_StringCopy(buf, "FIGHTING MONSTERS", len);
+    }
+}
+
+// A lift or crusher on the route waited at (k_nav.h: walked up to it, past
+// the walk); not doors - 90 of 103 open within 1.5 s (the user's Episode 2
+// run), a line each would be all change. False for none.
+static boolean WaitLine(char *buf, int len)
+{
+    if (!K_Nav_Waiting())
+    {
+        return false;
+    }
+
+    switch (K_Nav_GetStatus()->action)
+    {
+        case K_ACTION_LIFT:
+            M_StringCopy(buf, "WAITING FOR A LIFT", len);
+            return true;
+
+        case K_ACTION_RIDE:
+            M_StringCopy(buf, "RIDING A LIFT", len);
+            return true;
+
+        case K_ACTION_CRUSHER:
+            M_StringCopy(buf, "WAITING FOR A CRUSHER TO RISE", len);
+            return true;
+
+        default:
+            return false;
     }
 }
 
@@ -693,68 +826,80 @@ static boolean SawLine(const player_t *player, const k_combatstatus_t *combat,
     return true;
 }
 
-// Whether a line true now is the one shown.
-static boolean Shown(char *line)
+// Whether a line true now is the one shown in the slot.
+static boolean Shown(char *line, const slot_t *slot)
 {
     M_ForceUppercase(line);
-    return line[0] != '\0' && !strcmp(line, shown);
+    return line[0] != '\0' && !strcmp(line, slot->shown);
 }
 
-// The line wanted now - of those true now (a run out of a fight or a fall
-// back, a fight or the chainsaw, a hold, a switch or barrels worked,
-// getting unstuck, the purpose), the first: how long it must hold before it
-// shows (enter), how long it stays once shown (stay), whether it may cut a
-// line shown short (urgent), and whether the line shown is still one of
-// them (live; once it is not, what it said is over, and the next shows at
-// once). False for no say - in a menu, or nothing on the bot's list: the
-// line shown stays. "" hides it.
-static boolean Line(char *buf, int len, int *enter, int *stay, boolean *urgent,
-                    boolean *live, Uint32 now)
+// A slot's line wanted: what it says (its base the same), and how it shows.
+static void Want(want_t *want, const char *text, int enter, int stay, boolean urgent)
+{
+    want->say = true;
+    M_StringCopy(want->text, text, sizeof(want->text));
+    M_ForceUppercase(want->text);
+    M_StringCopy(want->base, want->text, sizeof(want->base));
+    want->enter = enter;
+    want->stay = stay;
+    want->urgent = urgent;
+    want->live = false;
+}
+
+// The lines wanted now. The goal's: a run out of a fight, a fall back, the
+// level ending with a boss's death, else the goal (GoalLine) - live while
+// the goal is the same, decorated or not. The subgoal's: of the lines true
+// for it now (an item run for out of a fight, a fight or the chainsaw, a
+// hold, a switch or barrels worked, a lift or crusher waited at, getting
+// unstuck, an item fetched, a telefrag, a secret looked for) the first -
+// live while the one shown is any of them; "" for none. Live: once the line
+// shown is not, what it said is over, and the next shows at once. No say in
+// a menu, nor for the goal's with nothing on the bot's list: the line shown
+// stays.
+static void Lines(want_t *goal, want_t *sub, Uint32 now)
 {
     const player_t *player = &players[consoleplayer];
     const k_combatstatus_t *combat;
     k_activity_t activity;
-    boolean fighting;
-    char run[LINE_LEN] = "", fight[LINE_LEN] = "", hold[LINE_LEN] = "", fix[LINE_LEN] = "";
-    char stuck[LINE_LEN] = "", purpose[LINE_LEN] = "";
-    int purpose_enter = ENTER_MS;
+    boolean fighting, escaping, invulnerability, live;
+    char escape[LINE_LEN] = "", fight[LINE_LEN] = "", hold[LINE_LEN] = "", fix[LINE_LEN] = "";
+    char wait[LINE_LEN] = "", stuck[LINE_LEN] = "", item[LINE_LEN] = "";
+    char telefrag[LINE_LEN] = "", secret[LINE_LEN] = "";
 
-    buf[0] = '\0';
-    *enter = ENTER_NOW_MS;
-    *stay = SHOW_MS;
-    *urgent = true;
-    *live = false;
+    Want(goal, "", ENTER_NOW_MS, SHOW_GOAL_MS, true);
+    Want(sub, "", ENTER_NOW_MS, SHOW_MS, true);
 
     if (gamestate == GS_INTERMISSION)
     {
-        M_StringCopy(buf, "LEVEL COMPLETE", len);
-        return true;
+        Want(goal, "LEVEL COMPLETE", ENTER_NOW_MS, SHOW_GOAL_MS, true);
+        return;
     }
 
     if (gamestate == GS_FINALE)
     {
-        M_StringCopy(buf, "EPISODE COMPLETE", len);
-        return true;
+        Want(goal, "EPISODE COMPLETE", ENTER_NOW_MS, SHOW_GOAL_MS, true);
+        return;
     }
 
     if (gamestate != GS_LEVEL || !K_AutoplayEnabled())
     {
-        return true;
+        return;
     }
 
     if (player->playerstate == PST_DEAD)
     {
         if (K_Demo_Enabled())
         {
-            M_StringCopy(buf, "TRYING AGAIN", len);
+            Want(goal, "TRYING AGAIN", ENTER_NOW_MS, SHOW_GOAL_MS, true);
         }
 
-        return true;
+        return;
     }
 
     if (menuactive || paused)
     {
-        return false;
+        goal->say = sub->say = false;
+        return;
     }
 
     // A fight while there is something to fight: combat's battle goes on
@@ -769,24 +914,48 @@ static boolean Line(char *buf, int len, int *enter, int *stay, boolean *urgent,
     }
 
     K_Brain_Activity(&activity);
+    escaping = activity.sub == K_ACT_ESCAPE && fought_at != 0 && now - fought_at < FOUGHT_MS;
+    invulnerability = escaping && activity.sub_name != NULL
+                   && !strcmp(activity.sub_name, "invulnerability");
 
-    // Every line true now.
-    if (activity.kind == K_ACT_ESCAPE && fought_at != 0 && now - fought_at < FOUGHT_MS)
+    // The goal's.
+    if (escaping)
     {
-        if (activity.name != NULL && !strcmp(activity.name, "invulnerability"))
-        {
-            M_StringCopy(run, "RUNNING FOR THE INVULNERABILITY", sizeof(run));
-        }
-        else
-        {
-            M_StringCopy(run, activity.detail == K_ITEM_HEALTH
-                              ? "ESCAPING THE FIGHT TO GET HEALTH"
-                              : "ESCAPING THE FIGHT TO GET AMMO", sizeof(run));
-        }
+        Want(goal, invulnerability ? "RUNNING FOR THE INVULNERABILITY" : "ESCAPING THE FIGHT",
+             ENTER_URGENT_MS, SHOW_GOAL_MS, true);
     }
     else if (activity.kind == K_ACT_FALLBACK)
     {
-        M_StringCopy(run, "FALLING BACK TO RECOVER", sizeof(run));
+        Want(goal, "FALLING BACK TO RECOVER", ENTER_URGENT_MS, SHOW_GOAL_MS, true);
+    }
+    else if (activity.kind == K_ACT_IDLE)
+    {
+        Want(goal, "IDLE", ENTER_NOW_MS, SHOW_GOAL_MS, true);
+    }
+    else if (GoalLine(&activity, goal->text, goal->base, LINE_LEN))
+    {
+        M_ForceUppercase(goal->text);
+        M_ForceUppercase(goal->base);
+        goal->enter = ENTER_GOAL_MS;
+        goal->urgent = false;
+    }
+    else
+    {
+        goal->say = false;
+    }
+
+    goal->live = goal_slot.shown[0] != '\0' && !strcmp(goal->base, goal_slot.shown_base);
+
+    // The boss dying: nothing under it.
+    if (activity.kind == K_ACT_IDLE)
+    {
+        return;
+    }
+
+    // The subgoal's: every line true now.
+    if (escaping && !invulnerability)
+    {
+        ItemLine(activity.sub_detail, activity.sub_name, escape, sizeof(escape));
     }
 
     if (!SawLine(player, combat, fighting, fight, sizeof(fight), now) && fighting)
@@ -799,112 +968,135 @@ static boolean Line(char *buf, int len, int *enter, int *stay, boolean *urgent,
         M_StringCopy(hold, "LURING THE MONSTERS OUT", sizeof(hold));
     }
 
-    if (activity.fix == K_ACT_TRIGGER)
+    if (activity.sub == K_ACT_TRIGGER)
     {
-        TriggerLine(activity.fix_detail, activity.fix_flag, fix, sizeof(fix));
+        TriggerLine(activity.sub_detail, activity.sub_flag, fix, sizeof(fix));
     }
-    else if (activity.fix == K_ACT_BARREL)
+    else if (activity.sub == K_ACT_BARREL)
     {
         M_StringCopy(fix, "CLEARING BARRELS FROM THE WAY", sizeof(fix));
     }
+
+    WaitLine(wait, sizeof(wait));
 
     if (K_Nav_Unsticking())
     {
         M_StringCopy(stuck, "GETTING UNSTUCK", sizeof(stuck));
     }
 
-    if (!GoalLine(&activity, purpose, sizeof(purpose), &purpose_enter))
+    if (!escaping && (activity.sub == K_ACT_ITEM || activity.sub == K_ACT_ESCAPE))
     {
-        purpose[0] = '\0';
+        ItemLine(activity.sub_detail, activity.sub_name, item, sizeof(item));
+    }
+    else if (activity.sub == K_ACT_TELEFRAG && activity.sub_name != NULL)
+    {
+        M_snprintf(telefrag, sizeof(telefrag), "TELEFRAGGING THE %s", activity.sub_name);
     }
 
-    *live = Shown(run) | Shown(fight) | Shown(hold) | Shown(fix) | Shown(stuck)
-          | Shown(purpose);
+    if (activity.exploring == K_EXPLORING_SECRET)
+    {
+        M_StringCopy(secret, "LOOKING FOR A SECRET", sizeof(secret));
+    }
+
+    live = Shown(escape, &sub_slot) | Shown(fight, &sub_slot) | Shown(hold, &sub_slot)
+         | Shown(fix, &sub_slot) | Shown(wait, &sub_slot) | Shown(stuck, &sub_slot)
+         | Shown(item, &sub_slot) | Shown(telefrag, &sub_slot) | Shown(secret, &sub_slot);
 
     // The first of them.
-    if (run[0] != '\0')
+    if (escape[0] != '\0')
     {
-        M_StringCopy(buf, run, len);
-        *enter = ENTER_URGENT_MS;
-        return true;
+        Want(sub, escape, ENTER_URGENT_MS, SHOW_MS, true);
     }
-
-    *urgent = false;
-
-    if (fight[0] != '\0')
+    else if (fight[0] != '\0')
     {
-        M_StringCopy(buf, fight, len);
-        *enter = ENTER_FIGHT_MS;
+        Want(sub, fight, ENTER_FIGHT_MS, SHOW_MS, false);
     }
     else if (hold[0] != '\0')
     {
-        M_StringCopy(buf, hold, len);
-        *enter = ENTER_MS;
+        Want(sub, hold, ENTER_MS, SHOW_MS, false);
     }
     else if (fix[0] != '\0')
     {
-        M_StringCopy(buf, fix, len);
-        *enter = ENTER_FIX_MS;
-        *stay = SHOW_FIX_MS;
+        Want(sub, fix, ENTER_FIX_MS, SHOW_FIX_MS, false);
+    }
+    else if (wait[0] != '\0')
+    {
+        Want(sub, wait, ENTER_FIX_MS, SHOW_FIX_MS, false);
     }
     else if (stuck[0] != '\0')
     {
-        M_StringCopy(buf, stuck, len);
-        *enter = ENTER_MS;
+        Want(sub, stuck, ENTER_MS, SHOW_MS, false);
     }
-    else if (purpose[0] != '\0')
+    else if (item[0] != '\0')
     {
-        M_StringCopy(buf, purpose, len);
-        *enter = purpose_enter;
+        Want(sub, item, ENTER_ITEM_MS, SHOW_MS, false);
+    }
+    else if (telefrag[0] != '\0')
+    {
+        Want(sub, telefrag, ENTER_MS, SHOW_MS, false);
+    }
+    else if (secret[0] != '\0')
+    {
+        Want(sub, secret, ENTER_MS, SHOW_MS, false);
     }
     else
     {
-        return false;
+        Want(sub, "", ENTER_OVER_MS, SHOW_MS, false);
     }
 
-    return true;
+    sub->live = live;
 }
 
-// The line shown: a new one once it has held long enough, and the one shown
-// has stayed long enough or is cut short - or at once, near enough, once
-// what the one shown says is over (the user: the blue key picked up, its
-// line stayed a second or two).
-static void UpdateLine(Uint32 now)
+// A slot's line shown: a new one once it has held long enough, and the one
+// shown has stayed long enough or is cut short - or at once, near enough,
+// once what the one shown says is over (the user: the blue key picked up,
+// its line stayed a second or two).
+static void UpdateSlot(slot_t *slot, const want_t *want, Uint32 now)
 {
-    char line[LINE_LEN];
-    boolean urgent, live;
-    int enter, stay;
+    int enter = want->enter;
 
-    if (!Line(line, sizeof(line), &enter, &stay, &urgent, &live, now) || !strcmp(line, shown))
+    if (!want->say || !strcmp(want->text, slot->shown))
     {
-        pending[0] = '\0';
+        slot->pending[0] = '\0';
         return;
     }
 
-    if (strcmp(line, pending))
+    if (strcmp(want->text, slot->pending))
     {
-        M_StringCopy(pending, line, sizeof(pending));
-        pending_since = now;
+        M_StringCopy(slot->pending, want->text, sizeof(slot->pending));
+        slot->pending_since = now;
         return;
     }
 
-    if (!live)
+    if (!want->live && slot->shown[0] != '\0')
     {
         enter = SDL_min(enter, ENTER_OVER_MS);
     }
 
-    if (now - pending_since < (Uint32) enter
-     || (shown[0] != '\0' && !urgent && live && now - shown_since < shown_stay))
+    if (now - slot->pending_since < (Uint32) enter
+     || (slot->shown[0] != '\0' && !want->urgent
+         && now - slot->shown_since < (want->live ? slot->shown_stay : SHOW_LEAST_MS)))
     {
         return;
     }
 
-    M_StringCopy(fading, shown, sizeof(fading));
-    M_StringCopy(shown, line, sizeof(shown));
-    shown_since = now;
-    shown_stay = stay;
-    pending[0] = '\0';
-    K_Log(K_LOG_SYS, K_LOG_INFO, "overlay: %s", shown[0] != '\0' ? shown : "(no line)");
+    M_StringCopy(slot->fading, slot->shown, sizeof(slot->fading));
+    M_StringCopy(slot->shown, want->text, sizeof(slot->shown));
+    M_StringCopy(slot->shown_base, want->base, sizeof(slot->shown_base));
+    slot->shown_since = now;
+    slot->shown_stay = want->stay;
+    slot->pending[0] = '\0';
+    K_Log(K_LOG_SYS, K_LOG_INFO, "%s: %s", slot->name,
+          slot->shown[0] != '\0' ? slot->shown : "(no line)");
+}
+
+static void UpdateLines(Uint32 now)
+{
+    want_t goal, sub;
+
+    Lines(&goal, &sub, now);
+    UpdateSlot(&goal_slot, &goal, now);
+    UpdateSlot(&sub_slot, &sub, now);
 }
 
 //
@@ -1029,12 +1221,28 @@ static int TextWidth(const char *text)
     return width;
 }
 
-// A line centred on the picture, its top at top: outlined in black (eight
-// copies round it), then in lime on top.
-static void DrawText(SDL_Renderer *renderer, const char *text, const SDL_Rect *picture,
-                     int top, Uint8 alpha)
+// The whole multiple of the font's pixels a line is drawn at (step: the
+// picture's height for each), and the height of a line so drawn, its
+// outline included.
+static int TextScale(const SDL_Rect *picture, int step)
 {
-    int scale = SDL_max(1, picture->h / LINE_STEP);
+    return SDL_max(1, picture->h / step);
+}
+
+static int TextHeight(const SDL_Rect *picture, int step)
+{
+    int scale = TextScale(picture, step);
+
+    return font_h * scale + 2 * SDL_max(1, scale / 2);
+}
+
+// A line centred on the picture, its top at top, at a whole multiple of the
+// font's pixels (TextScale; less if it would not fit): outlined in black
+// (eight copies round it), then in its colour on top.
+static void DrawText(SDL_Renderer *renderer, const char *text, const SDL_Rect *picture,
+                     int top, Uint8 alpha, int step, const Uint8 *colour)
+{
+    int scale = TextScale(picture, step);
     int width, outline, pass, x0, x;
 
     while (scale > 1 && TextWidth(text) * scale > picture->w * LINE_FIT)
@@ -1048,7 +1256,8 @@ static void DrawText(SDL_Renderer *renderer, const char *text, const SDL_Rect *p
     top += outline;
     SDL_SetTextureAlphaMod(font_texture, alpha);
 
-    // Passes 0 to 8 the ring round a 3 by 3 grid but its middle, 9 the lime.
+    // Passes 0 to 8 the ring round a 3 by 3 grid but its middle, 9 the
+    // colour.
     for (pass = 0; pass < 10; ++pass)
     {
         int dx = pass == 9 ? 0 : (pass % 3 - 1) * outline;
@@ -1062,7 +1271,7 @@ static void DrawText(SDL_Renderer *renderer, const char *text, const SDL_Rect *p
 
         if (pass == 9)
         {
-            SDL_SetTextureColorMod(font_texture, LINE_R, LINE_G, LINE_B);
+            SDL_SetTextureColorMod(font_texture, colour[0], colour[1], colour[2]);
         }
         else
         {
@@ -1096,14 +1305,35 @@ static void DrawText(SDL_Renderer *renderer, const char *text, const SDL_Rect *p
     }
 }
 
+// A slot's line, the one before it fading out under it.
+static void DrawSlot(SDL_Renderer *renderer, const slot_t *slot, const SDL_Rect *picture,
+                     int top, int step, const Uint8 *colour, Uint32 now)
+{
+    Uint32 age = now - slot->shown_since;
+
+    if (slot->fading[0] != '\0' && age < FADE_MS)
+    {
+        DrawText(renderer, slot->fading, picture, top, (Uint8) (255 * (FADE_MS - age) / FADE_MS),
+                 step, colour);
+    }
+
+    if (slot->shown[0] != '\0')
+    {
+        DrawText(renderer, slot->shown, picture, top,
+                 (Uint8) (age < FADE_MS ? 255 * age / FADE_MS : 255), step, colour);
+    }
+}
+
 void K_Overlay_Draw(SDL_Renderer *renderer)
 {
+    static const Uint8 line_colour[3] = { LINE_R, LINE_G, LINE_B };
+    static const Uint8 sub_colour[3] = { SUB_R, SUB_G, SUB_B };
     Uint32 now = SDL_GetTicks();
     SDL_Rect view, picture;
     float scale_x, scale_y;
     int logical_w, logical_h, top;
 
-    UpdateLine(now);
+    UpdateLines(now);
     MakeTextures(renderer);
 
     // The game's picture in the window's pixels (SDL letterboxes the
@@ -1144,20 +1374,13 @@ void K_Overlay_Draw(SDL_Renderer *renderer)
         top += h + (int) lround(picture.h * LINE_GAP);
     }
 
+    // The subgoal's line in its place under the goal's, whether or not that
+    // shows or fits at its full size.
     if (font_texture != NULL)
     {
-        Uint32 age = now - shown_since;
-
-        if (fading[0] != '\0' && age < FADE_MS)
-        {
-            DrawText(renderer, fading, &picture, top, (Uint8) (255 * (FADE_MS - age) / FADE_MS));
-        }
-
-        if (shown[0] != '\0')
-        {
-            DrawText(renderer, shown, &picture, top,
-                     (Uint8) (age < FADE_MS ? 255 * age / FADE_MS : 255));
-        }
+        DrawSlot(renderer, &goal_slot, &picture, top, LINE_STEP, line_colour, now);
+        top += TextHeight(&picture, LINE_STEP) + (int) lround(picture.h * SUB_GAP);
+        DrawSlot(renderer, &sub_slot, &picture, top, SUB_STEP, sub_colour, now);
     }
 
     if (logical_w > 0 && logical_h > 0)

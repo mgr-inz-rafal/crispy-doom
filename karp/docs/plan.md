@@ -1592,30 +1592,51 @@ the bot is about, coarse enough for an audience. `-karpoverlay` (H13):
   `karp/assets/karp_logo.png` there, so it can be swapped without a rebuild), read with
   stb_image, trimmed to its pixels that show (2138x520 of 2172x724), 40% of the picture's width,
   shrunk to that size once (averaged by alpha, no dark fringe) and again when the window changes.
-- **The line**: in Doom's own HUD font from the IWAD (`STCFN033` to `STCFN095`, capitals),
-  each pixel grey by its colour's brightness and drawn in the logo lettering's lime, outlined in
-  black, at a whole multiple of its pixels (5 at 1080, less if it would not fit).
-- **What it says**: what the bot is after (`K_Brain_Activity`) - the purpose, not the means:
-  for a switch on the way to the red key, the key; for an item or area less than 768 units off
-  the way, what it is picked up on the way to (the user, E2M1: "exploring the level", then
-  "replenishing ammo" on the last stretch to the blue key - an area 35 off the way and clips 32
-  to 89 off it, by the key; a secret or a run out of a fight always shows); a switch only while it is worked (pressed, or
-  its sector moving after: "OPENING A DOOR WITH A SWITCH", "WAITING FOR A LIFT"), barrels while
-  shot at. Over that, combat: "FIGHTING MONSTERS" while there is something to fight (a target or
-  an awake monster in sight - combat's battle runs on a second past the last kill), a boss by
-  name, "OUTNUMBERED - FIGHTING FROM COVER", "LURING THE MONSTERS OUT" (a hold), runs out of a
-  fight ("ESCAPING THE FIGHT TO GET HEALTH") and fall backs. In the sweep before the exit, small
-  items and the exit read "COLLECTING LOOT", weapons, power-ups and armour by name, places as
-  places. Spelt as Doom spells it on screen ("GETTING ARMOR", the user), "armour" in the code
-  and the console. "LEVEL COMPLETE", "EPISODE COMPLETE", "TRYING AGAIN" (dead, in demo mode). Nothing in a
-  menu or on the title screen.
-- **Timing**: a new line shows once it has held 0.7 s (an item 1.2 s, so passing pickups never
-  show; a fight or a switch 0.5 s), and a line shown stays at least 1.5 s (a switch's 1 s) while
-  it is still true; once what it says is over (the key picked up, the last monster dead, the
-  door open - it is none of the lines true now), the next shows 0.2 s later, whatever the waits
-  (the user, E2M1: the blue key's line stayed a second or two after it was picked up; now
-  0.2 s). A run out of a fight, a fall back, the level's end or a death at once too. Lines
-  cross-fade over 0.25 s.
+- **The lines**: in Doom's own HUD font from the IWAD (`STCFN033` to `STCFN095`, capitals),
+  each pixel grey by its colour's brightness, outlined in black, at a whole multiple of its
+  pixels. Two (the user, 2026-11-28 - see "Two levels" below): the goal's in the logo
+  lettering's lime, 5 at 1080 (less if it would not fit); under it the subgoal's in a light
+  grey, 3 at 1080 (3/5 of it, so the eye reads the goal first), in its own place whether or not
+  the goal's shows.
+- **What the goal's says**: what the bot is after (`K_Brain_Activity`: the highest on the list of
+  a key, the exit or a boss) - the purpose, not the means: for a switch or an item on the way to
+  the red key, the key. "GETTING THE RED KEY", "GOING TO THE EXIT", "HUNTING THE BARONS OF
+  HELL"; "COLLECTING LOOT" in the sweep before the exit while it fetches something (an item or a
+  place on top of the exit), else "GOING TO THE EXIT". While an explorer's place is gone to on
+  the way, "EXPLORING WHILE GETTING THE BLUE KEY" (the user's words; an area less than 768 units
+  off the way is no exploring - the user, E2M1: "exploring the level", then "replenishing ammo"
+  on the last stretch to the blue key, an area 35 off the way; a secret always is),
+  "EXPLORING BEFORE LEAVING" in the sweep, "EXPLORING THE LEVEL" with no goal under the place.
+  A switch or barrels alone on the list as themselves. Over all that, "ESCAPING THE FIGHT" (an
+  item run for within 3 s of a fight; "RUNNING FOR THE INVULNERABILITY"), "FALLING BACK TO
+  RECOVER", and "IDLE" while a boss whose death ends the level dies (`K_Specials_BossEnding`:
+  E2M8's cyberdemon, E3M8's spider mastermind, as `A_BossDeath`'s `G_ExitLevel`; MAP30's boss
+  brain, `A_BrainDie` - not E1M8, E4M6, E4M8 nor MAP07, whose bosses' deaths open the way; the
+  user had E4M8 too). "LEVEL COMPLETE", "EPISODE COMPLETE", "TRYING AGAIN" (dead, in demo mode).
+  Nothing in a menu or on the title screen.
+- **What the subgoal's says**, the first true of: the item an escape is for ("GETTING HEALTH");
+  a fight while there is something to fight (a target or an awake monster in sight - combat's
+  battle runs on a second past the last kill): a boss by name, "ROCKET VOLLEY AT A PACK OF 5",
+  "OUTNUMBERED - FIGHTING FROM COVER", the toughest kind above the weak tier in it -
+  the target and those seen awake ("FIGHTING A CACODEMON", "FIGHTING REVENANTS" with more than
+  one awake), else "FIGHTING MONSTERS" (the user); "LURING THE MONSTERS OUT" (a hold); a switch
+  while it is worked (pressed, or its sector moving after: "OPENING A DOOR WITH A SWITCH",
+  "WAITING FOR A LIFT"), barrels while shot at; a lift or crusher on the route waited at, past
+  the walk up to it ("WAITING FOR A LIFT", "RIDING A LIFT", "WAITING FOR A CRUSHER TO RISE" -
+  not doors: 90 of the 103 timed in the user's Episode 2 run opened within 1.5 s); "GETTING
+  UNSTUCK"; an item fetched, of any detour ("GETTING THE SHOTGUN", "REPLENISHING AMMO",
+  "GRABBING THE SOULSPHERE"); a telefrag; "LOOKING FOR A SECRET". Nothing shown for none.
+  Spelt as Doom spells it on screen ("GETTING ARMOR", the user), "armour" in the code and the
+  console.
+- **Timing**: a new subgoal's line shows once it has held 0.7 s (an item 1.2 s, so passing
+  pickups never show; a fight, a switch or a lift 0.5 s), and a line shown stays at least 1.5 s
+  (a switch's or lift's 1 s) while it is still true; the goal's, steady, 1.5 s and 3 s (a place
+  begun or done does not end the goal: the key's line and "exploring while" getting it are the
+  same goal). Once what a line says is over (the key picked up, the last monster dead, the door
+  open - for the subgoal's, it is none of the lines true now), the next shows 0.2 s later,
+  whatever the waits (the user, E2M1: the blue key's line stayed a second or two after it was
+  picked up; now 0.2 s). A run out of a fight, a fall back, the level's end or a death at once
+  too. Lines cross-fade over 0.25 s.
   First tried cinematic (1.5 s to show, 4 s on screen, a fight held over gaps of 4 s): the user
   saw "OPENING THE WAY" while the bot ran on through corridors for a switch 4400 units off, and
   "FIGHTING MONSTERS" well after the imp died - rather a little shaky and true. E1M1 explorer: 26
@@ -1623,7 +1644,8 @@ the bot is about, coarse enough for an audience. `-karpoverlay` (H13):
 - **Doom's messages stay**, as the player has them set. First turned off while the overlay was
   on, so nothing printed under the logo; but crispy's "A secret is revealed!" went with them, and
   a secret found is news an audience wants (the user: the messages do little harm).
-- Every line shown is logged ("overlay: GETTING THE RED KEY"), to count the changes.
+- Every line shown is logged ("overlay: GETTING THE RED KEY", the subgoal's "overlay below:
+  FIGHTING MONSTERS"), to count the changes.
 - **The chainsaw's lines** (the user, 2026-11-26: the bot is very good with it - an easter egg):
   in place of the fight's line, one of 11 ("RIP AND TEAR", "CHAINSAW DIPLOMACY", "HERE'S JOHNNY!",
   "LOOK MOM, I'M A LUMBERJACK!" - 65% of the picture's width at full size, the longest of them),
@@ -1633,17 +1655,30 @@ the bot is about, coarse enough for an audience. `-karpoverlay` (H13):
   game at its pickup, or carried on after the sweep with no target it was chosen for. Drawn at
   random, each once before any again, never the same twice running; another fight with it within
   5 s of the last keeps the same line, so a pack sawn through reads as one.
-- **Later - two levels** (the user, 2026-11-26, after watching Episode 2; no design yet, nothing
-  done):
+- **Two levels** (the user's idea, 2026-11-26, after watching Episode 2; designed 2026-11-28):
   - What was wrong with one line: a couple of lines dominate it ("FIGHTING MONSTERS",
     "COLLECTING LOOT"); "COLLECTING LOOT" shows sometimes while the bot is already going to the
     exit after the sweep; some lines hardly ever show (the waits for a floor or a lift).
+  - Measured in that run (copy scratchpad user-e2c, 43 minutes): 658 changes, "COLLECTING LOOT"
+    on screen 20% of the time, "FIGHTING MONSTERS" 18% (188 times). "COLLECTING LOOT" was the
+    exit read as the sweep while the sweep lasted (nothing left, or its time up), fetching or
+    not: E2M7, 24 s and 9855 units to the exit under it after the last item. The waits: lifts and
+    crushers on the route are the nav's own (`k_navaction_t`), never on the brain's list -
+    about 35 lift waits or rides and 6 crusher waits, one shown.
   - The idea: a **dominant goal**, steady - getting a key, going to the exit, collecting loot,
     exploring, escaping a fight - and under it a **subgoal**, changing much faster - fighting a
-    cacodemon, getting the shotgun, replenishing ammo.
-  - **"IDLE"** while a boss whose death ends the level dies (E2M8's cyberdemon, E3M8's and E4M8's
-    spider masterminds, MAP30's Icon of Sin): the bot only waits for the exit then, not "GOING
-    TO THE EXIT".
+    cacodemon, getting the shotgun, replenishing ammo. The brain's list has that split already:
+    the goals (key, exit, place, boss, escape, fall back) under, the detours (items, switches,
+    barrels) on top, combat beside it. Done so, that run's goal line would have changed 167
+    times (median 9.5 s on screen), 308 lines going to the subgoal's.
+  - The user's choices: "fighting monsters", its own line for the tougher ones; the subgoal's
+    smaller and paler; exploring - an explorer's place can come at any time on the way to
+    anything - as a decoration of the goal: "exploring while getting the blue key".
+  - **"IDLE"** while a boss whose death ends the level dies: the bot only waits then, not
+    "GOING TO THE EXIT" (E2M8: 3 s of it). And it stays put (the user, the first test: "IDLE"
+    shown, the bot ran on for the soulsphere it went for in the fight with 5 health left):
+    `StayForBossEnding` drops every goal above the exit, the route and the run out of the fight
+    once, and the brain plans nothing more; combat still looks after the player.
 
 ## 4. Milestones
 

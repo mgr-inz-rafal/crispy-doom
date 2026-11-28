@@ -155,6 +155,12 @@ int K_Specials_SecretSector(int sector);
 // Returns how many.
 int K_Specials_Bosses(k_boss_t *bosses, int max);
 
+// Whether the level is ending with a boss's death: every one of a kind whose
+// death ends it (E2M8's cyberdemons, E3M8's spider masterminds) dead, or
+// Doom II MAP30's boss brain (the Icon of Sin) - their death throes run on
+// a few seconds first. Not E1M8, E4M6, E4M8 nor MAP07: theirs open the way.
+int K_Specials_BossEnding(void);
+
 // Live monsters of a kind (a mobjtype_t), up to max of them by place (at
 // may be NULL). Returns how many there are.
 int K_Specials_FindMonsters(int type, k_vec2_t *at, int max);

@@ -49,22 +49,23 @@ void K_Brain_Tick(void);
 const char *K_Brain_Status(void);
 
 // What the bot is about, coarsely, as a person watching would put it (the
-// overlay, k_overlay.h): what it is after - the purpose - and a fix in its
-// way, a switch or barrels, only while that is being worked.
+// overlay, k_overlay.h), in two levels (the user, 2026-11-28): the goal -
+// what it is after, steady: a key, the exit, the sweep before it, a boss, a
+// fall back - with an explorer's place gone to on the way to it; and on top
+// of that the subgoal, quicker: an item fetched, a switch or barrels while
+// worked.
 typedef enum
 {
-    K_ACT_NONE,             // nothing on the list
+    K_ACT_NONE,             // nothing
     K_ACT_EXIT,             // detail: 1 the secret exit, 0 the normal one, -1
                             // whichever
-    K_ACT_LOOT,             // the sweep before the exit: the exit, in between
-                            // what it fetches
-    K_ACT_EXPLORE,          // an explorer's place: an area to visit
-    K_ACT_SECRET,           // an explorer's place: a secret to find
+    K_ACT_LOOT,             // the sweep before the exit, while it fetches
+                            // something (an item or a place on top of the
+                            // exit; else K_ACT_EXIT)
     K_ACT_KEY,              // detail: the key (k_key_t)
     K_ACT_TRIGGER,          // a line that opens the way: detail k_opens_t,
                             // flag k_worked_t
-    K_ACT_ITEM,             // detail: its k_itemkind_t; name: the item's;
-                            // flag 1 if fetched in the sweep before the exit
+    K_ACT_ITEM,             // detail: its k_itemkind_t; name: the item's
     K_ACT_ESCAPE,           // an item run for out of a fight (k_items.h:
                             // escape): detail and name as K_ACT_ITEM
     K_ACT_BARREL,           // barrels shot out of the way
@@ -74,7 +75,18 @@ typedef enum
     K_ACT_TELEFRAG,         // detail and name: the kind landed on
     K_ACT_FALLBACK,         // falling back out of a fight going badly, or
                             // resting where it fell back to
+    K_ACT_IDLE,             // the level ends with a boss's death, and it is
+                            // dying (k_specials.h: K_Specials_BossEnding)
 } k_actkind_t;
+
+// An explorer's place gone to on the way to the goal.
+typedef enum
+{
+    K_EXPLORING_NONE,
+    K_EXPLORING_AREA,       // an area to visit (not one a small detour off
+                            // the way: k_brain.c SHOWN_DETOUR)
+    K_EXPLORING_SECRET,     // a secret to find
+} k_exploring_t;
 
 // K_ACT_TRIGGER: what the line does for the way, by its special at level
 // load.
@@ -99,24 +111,29 @@ typedef enum
 
 typedef struct
 {
-    // The purpose: the goal worked on, but for a switch or barrels in its
-    // way, the one they are for (the exit, if that is all there is) - and
-    // for a walk somewhere that is no fall back (a way out of a loop, a
-    // click) or an item or area a small detour off the way (k_brain.c:
-    // SHOWN_DETOUR), the one under it.
+    // The goal: the highest on the list of a key, the exit (the sweep while
+    // it fetches), a boss, or a fall back - an item, a place, a switch or
+    // barrels in its way, a walk somewhere that is no fall back (a way out of
+    // a loop, a click) and a telefrag are under it. With none of those on the
+    // list, a switch or barrels alone are the goal; a level ending with a
+    // boss's death, while it dies, K_ACT_IDLE.
     k_actkind_t kind;
     int detail;
     int flag;
     const char *name;       // or NULL
+    k_exploring_t exploring;    // a place gone to on the way to it
 
-    // The fix on top being worked now - K_ACT_TRIGGER: its switch pressed or
-    // shot, or its sector moving after; K_ACT_BARREL: shot at from its spot
-    // - else K_ACT_NONE. Walked to, it is not shown: the purpose is (the
-    // user: the bot ran on through corridors, opening doors, under a line
-    // about a line 4400 units off).
-    k_actkind_t fix;
-    int fix_detail;         // as detail and flag for K_ACT_TRIGGER
-    int fix_flag;
+    // The subgoal on top of the goal: K_ACT_ITEM or K_ACT_ESCAPE, an item
+    // fetched (detail and name as for the goal); K_ACT_TRIGGER, a switch
+    // pressed or shot, or a line's sector moving after it was worked (walked
+    // to, it is not shown - the user: the bot ran on through corridors,
+    // opening doors, under a line about a line 4400 units off); K_ACT_BARREL,
+    // shot at from its spot; K_ACT_TELEFRAG; else K_ACT_NONE. The highest of
+    // them on the list.
+    k_actkind_t sub;
+    int sub_detail;
+    int sub_flag;
+    const char *sub_name;   // or NULL
 } k_activity_t;
 
 void K_Brain_Activity(k_activity_t *activity);
