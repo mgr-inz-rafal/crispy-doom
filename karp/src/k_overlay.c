@@ -108,16 +108,25 @@
 
 // How long a new line holds before it shows: the goal's (steady: a place
 // begun or done, an item's detour, settle first); and the subgoal's - most,
-// an item fetched (passing pickups never show), a switch, barrels or a lift
-// worked, a fight - a run out of one or a fall back, the level over or the
-// player dead. Short: the subgoal's line a second behind the game at most
-// (the user: rather a little shaky than "fighting monsters" for seconds
-// after the last imp died).
+// an item fetched (the quickest pickups never show), a switch, barrels or a
+// lift worked, a fight - a run out of one or a fall back, the level over or
+// the player dead. Short: the subgoal's line half a second behind the game
+// at most (the user: rather a little shaky than "fighting monsters" for
+// seconds after the last imp died; then, E3M1, "getting the rocket
+// launcher" 1.3 s after it was gone for, with 1.2 s for an item, read late).
 #define ENTER_GOAL_MS 1500
 #define ENTER_MS 700
-#define ENTER_ITEM_MS 1200
+#define ENTER_ITEM_MS 600
 #define ENTER_FIX_MS 500
-#define ENTER_FIGHT_MS 500
+#define ENTER_FIGHT_MS 300
+
+// A fight goes on through moments with nothing to fight in sight - monsters
+// stepping out of it, the target changing, combat's battle over for a tic -
+// of up to FIGHT_GRACE_MS, unless no monster is awake after the player any
+// more (the user's E3M1 run: imps in and out of sight, the line wanted went
+// from the fight to the hold and back every 0.4-0.5 s, and none showed for
+// 2.7 s; the gaps in a fight 0.1-0.7 s, between fights 1.8 s or more).
+#define FIGHT_GRACE_MS 800
 #define ENTER_URGENT_MS 500
 #define ENTER_NOW_MS 200
 
@@ -136,8 +145,9 @@
 #define SHOW_MS 1500
 #define SHOW_FIX_MS 1000
 
-// The least a line shown stays, even once what it says is over, but for an
-// urgent one (a clip picked up 0.1 s after its line showed flashed it).
+// The least a line shown stays, even once what it says is over or a line
+// before it comes (a fight while an item is fetched), but for an urgent one
+// (a clip picked up 0.1 s after its line showed flashed it).
 #define SHOW_LEAST_MS 800
 
 // The cross-fade; how recent a fight makes a run for health one out of it.
@@ -210,11 +220,17 @@ typedef struct
     int stay;                       // how long it stays once shown
     boolean urgent;                 // it may cut the line shown short
     boolean live;                   // the line shown is still true
+    boolean outranks;               // it comes before the line shown, still
+                                    // true: that one stays SHOW_LEAST_MS only
 } want_t;
 
 static slot_t goal_slot = { "overlay" };
 static slot_t sub_slot = { "overlay below" };
 static Uint32 fought_at;            // when last in a fight; 0 never
+static Uint32 fight_seen_at;        // when last with something to fight; 0
+                                    // never (FIGHT_GRACE_MS)
+static int fight_kind = -1;         // the tougher kind named for the fight
+                                    // going on (FightLine), -1 none
 
 static int saw_order[arrlen(saw_lines)];    // the chainsaw lines to come
 static int saw_left;
@@ -641,15 +657,13 @@ static boolean GoalLine(const k_activity_t *activity, char *buf, char *base, int
     return true;
 }
 
-// The toughest kind of monster in the fight, not of the weak tier (k_combat.h:
-// K_Combat_Weak) - of the target, and those seen awake after the player -
-// and how many of that kind are awake after the player; -1 for none.
-static int ToughKind(const k_combatstatus_t *combat, int *count)
+// The toughest kind of monster in sight in the fight, not of the weak tier
+// (k_combat.h: K_Combat_Weak) - of the target, and those seen awake after the
+// player; -1 for none.
+static int ToughKind(const k_combatstatus_t *combat)
 {
     int i, kind = -1;
     double cost = 0.0;
-
-    *count = 0;
 
     for (i = 0; i < K_Combat_MonsterCount(); ++i)
     {
@@ -663,21 +677,33 @@ static int ToughKind(const k_combatstatus_t *combat, int *count)
         }
     }
 
-    for (i = 0; kind >= 0 && i < K_Combat_MonsterCount(); ++i)
+    return kind;
+}
+
+// How many monsters of a kind (any, for -1) are awake after the player - the
+// target too - in sight or not.
+static int AwakeOf(const k_combatstatus_t *combat, int kind)
+{
+    int i, count = 0;
+
+    for (i = 0; i < K_Combat_MonsterCount(); ++i)
     {
         const k_monster_t *monster = K_Combat_Monster(i);
 
-        *count += monster->type == kind
-               && (i == combat->target || (monster->awake && !monster->infighting));
+        count += (kind < 0 || monster->type == kind)
+              && (i == combat->target || (monster->awake && !monster->infighting));
     }
 
-    return kind;
+    return count;
 }
 
 // A fight going on: a boss on the player, or the kind the map needs dead
 // fought, by name; a rocket volley; outmatched, from cover; a monster
 // tougher than the weak tier by its kind (the user, 2026-11-28: "fighting
-// monsters", and its own line for the tougher ones); else monsters.
+// monsters", and its own line for the tougher ones) - named for the rest of
+// the fight while one of the kind is awake, in sight or not (a cacodemon
+// out of sight for a moment, imps in it, no "fighting monsters" between);
+// else monsters.
 static void FightLine(const k_activity_t *activity, char *buf, int len)
 {
     const k_combatstatus_t *combat = K_Combat_GetStatus();
@@ -686,6 +712,18 @@ static void FightLine(const k_activity_t *activity, char *buf, int len)
     int boss = K_Combat_Boss(), tough, count;
     char bosses[64];
     const char *name;
+
+    if (fight_kind >= 0 && AwakeOf(combat, fight_kind) == 0)
+    {
+        fight_kind = -1;
+    }
+
+    tough = ToughKind(combat);
+
+    if (tough >= 0 && (fight_kind < 0 || K_Combat_KindCost(tough) > K_Combat_KindCost(fight_kind)))
+    {
+        fight_kind = tough;
+    }
 
     if (boss >= 0)
     {
@@ -704,9 +742,10 @@ static void FightLine(const k_activity_t *activity, char *buf, int len)
     {
         M_StringCopy(buf, "OUTNUMBERED - FIGHTING FROM COVER", len);
     }
-    else if ((tough = ToughKind(combat, &count)) >= 0)
+    else if (fight_kind >= 0)
     {
-        name = K_Combat_KindName(tough);
+        name = K_Combat_KindName(fight_kind);
+        count = AwakeOf(combat, fight_kind);
 
         if (count > 1)
         {
@@ -850,6 +889,7 @@ static void Want(want_t *want, const char *text, int enter, int stay, boolean ur
     want->stay = stay;
     want->urgent = urgent;
     want->live = false;
+    want->outranks = false;
 }
 
 // The lines wanted now. The goal's: a run out of a fight, a fall back, the
@@ -867,10 +907,12 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
     const player_t *player = &players[consoleplayer];
     const k_combatstatus_t *combat;
     k_activity_t activity;
-    boolean fighting, escaping, invulnerability, live;
+    boolean fighting, escaping, invulnerability;
     char escape[LINE_LEN] = "", fight[LINE_LEN] = "", hold[LINE_LEN] = "", fix[LINE_LEN] = "";
     char wait[LINE_LEN] = "", stuck[LINE_LEN] = "", item[LINE_LEN] = "";
     char telefrag[LINE_LEN] = "", secret[LINE_LEN] = "";
+    char *candidates[] = { escape, fight, hold, fix, wait, stuck, item, telefrag, secret };
+    int i, shown_rank = -1, first = -1;
 
     Want(goal, "", ENTER_NOW_MS, SHOW_GOAL_MS, true);
     Want(sub, "", ENTER_NOW_MS, SHOW_MS, true);
@@ -910,13 +952,25 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
 
     // A fight while there is something to fight: combat's battle goes on
     // a second past the last kill, to be sure (E1M1: the imp dead at 19.8 s,
-    // the fight over at 20.8 s).
+    // the fight over at 20.8 s). On through a moment with nothing in sight
+    // (FIGHT_GRACE_MS), while a monster is awake after the player.
     combat = K_Combat_GetStatus();
-    fighting = combat->battle && (combat->target >= 0 || combat->awake > 0);
+
+    if (combat->battle && (combat->target >= 0 || combat->awake > 0))
+    {
+        fight_seen_at = SDL_max(now, 1);
+    }
+
+    fighting = fight_seen_at != 0 && now - fight_seen_at < FIGHT_GRACE_MS
+            && (now == fight_seen_at || AwakeOf(combat, -1) > 0);
 
     if (fighting)
     {
         fought_at = SDL_max(now, 1);
+    }
+    else
+    {
+        fight_kind = -1;
     }
 
     K_Brain_Activity(&activity);
@@ -1004,9 +1058,19 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
         M_StringCopy(secret, "LOOKING FOR A SECRET", sizeof(secret));
     }
 
-    live = Shown(escape, &sub_slot) | Shown(fight, &sub_slot) | Shown(hold, &sub_slot)
-         | Shown(fix, &sub_slot) | Shown(wait, &sub_slot) | Shown(stuck, &sub_slot)
-         | Shown(item, &sub_slot) | Shown(telefrag, &sub_slot) | Shown(secret, &sub_slot);
+    // Which of them is the one shown, and the first.
+    for (i = 0; i < (int) arrlen(candidates); ++i)
+    {
+        if (Shown(candidates[i], &sub_slot) && shown_rank < 0)
+        {
+            shown_rank = i;
+        }
+
+        if (candidates[i][0] != '\0' && first < 0)
+        {
+            first = i;
+        }
+    }
 
     // The first of them.
     if (escape[0] != '\0')
@@ -1050,7 +1114,8 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
         Want(sub, "", ENTER_OVER_MS, SHOW_MS, false);
     }
 
-    sub->live = live;
+    sub->live = shown_rank >= 0;
+    sub->outranks = shown_rank >= 0 && first >= 0 && first < shown_rank;
 }
 
 // A slot's line shown: a new one once it has held long enough, and the one
@@ -1081,7 +1146,8 @@ static void UpdateSlot(slot_t *slot, const want_t *want, Uint32 now)
 
     if (now - slot->pending_since < (Uint32) enter
      || (slot->shown[0] != '\0' && !want->urgent
-         && now - slot->shown_since < (want->live ? slot->shown_stay : SHOW_LEAST_MS)))
+         && now - slot->shown_since < (want->live && !want->outranks ? slot->shown_stay
+                                                                    : SHOW_LEAST_MS)))
     {
         return;
     }
