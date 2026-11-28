@@ -779,6 +779,23 @@ int K_Specials_ByExitLine(double x, double y)
     return false;
 }
 
+int K_Specials_UnderCrusher(double x, double y)
+{
+    const subsector_t *subsector = R_PointInSubsector((fixed_t) (x * FRACUNIT),
+                                                      (fixed_t) (y * FRACUNIT));
+    int sector = (int) (subsector->sector - sectors), i, fast;
+
+    for (i = 0; i < K_Specials_TriggerCount(sector); ++i)
+    {
+        if (K_Specials_CrusherStart(lines[K_Specials_TriggerLine(sector, i)].special, &fast))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Dead monsters of a kind: their corpses.
 static int DeadMonsters(int type)
 {

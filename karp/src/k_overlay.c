@@ -974,7 +974,8 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
     }
 
     K_Brain_Activity(&activity);
-    escaping = activity.sub == K_ACT_ESCAPE && fought_at != 0 && now - fought_at < FOUGHT_MS;
+    escaping = activity.sub == K_ACT_ESCAPE && fought_at != 0 && now - fought_at < FOUGHT_MS
+            && !K_Combat_Invulnerable();
     invulnerability = escaping && activity.sub_name != NULL
                    && !strcmp(activity.sub_name, "invulnerability");
 

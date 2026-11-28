@@ -66,6 +66,13 @@ void K_Specials_Build(void);
 // EXIT_CLEAR) - no spot to go to: gone to, the player may run on over it.
 int K_Specials_ByExitLine(double x, double y);
 
+// Whether (x, y) lies in a sector whose ceiling a crusher line works
+// (K_Specials_CrusherStart), running or not - no spot to go to: one may be
+// a pit with no way out but under the crusher (the user's E3M4: the
+// chaingun's pit, 56 below the floor round it, the crusher set going on the
+// way in, the floor raised only by a switch outside; crushed).
+int K_Specials_UnderCrusher(double x, double y);
+
 // Exit lines (11 and 51 are pressed, 52 and 124 crossed); K_TRIGGER_NONE
 // for any other special.
 k_trigger_t K_Specials_ExitTrigger(int special, int *secret);

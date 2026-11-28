@@ -173,6 +173,13 @@ int K_Combat_Boss(void);
 // again, before it wears off.
 int K_Combat_Chasing(void);
 
+// Whether the player is invulnerable for INVULN_BOLD more at least (the
+// user: nothing to protect itself from - no retreat, no cover, no run out
+// of a fight for health, no fall back; all of it again before it wears off,
+// to have the time to get away). Monsters are still kept off: the E3M9
+// Cyberdemon, 190 off as it wore off.
+int K_Combat_Invulnerable(void);
+
 // Whether the awake monsters in sight are too many for the player
 // (OUTMATCH_SHARE of its health and armour): fought from cover, or hidden
 // from.

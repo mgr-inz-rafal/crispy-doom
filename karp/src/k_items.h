@@ -94,6 +94,8 @@ typedef struct
     int by_exit;            // it lies by a walk-over exit line
                             // (K_Specials_ByExitLine): not gone for, nor
                             // swept for - the player may run on over the line
+    int under_crusher;      // it lies under a crusher (K_Specials_UnderCrusher):
+                            // not gone for, nor swept for - a trap
 } k_item_t;
 
 // Called by Karp on every level load.

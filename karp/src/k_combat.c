@@ -655,7 +655,12 @@ extern void A_CyberAttack();
 // Invulnerable for INVULN_BOLD more at least (the user: plan to have it for
 // the fight), the target is fought as far as TARGET_REACH, far and
 // dodgeable or not, and no hold is begun; rockets fire whatever the burst
-// (INVULN_LEFT). Monsters are still kept off as ever. Tried and dropped:
+// (INVULN_LEFT). Nor is there anything to protect the player from (the
+// user, 2026-11-28; K_Combat_Invulnerable): no retreat, no cover from
+// gunmen (UpdatePeek), and the brain runs out of no fight for health and
+// falls back from none; floors that hurt do not (k_map.h: K_Map_SuitTics).
+// All of it again INVULN_BOLD before it wears off, time to get away.
+// Monsters are still kept off as ever. Tried and dropped:
 // keeping nothing off, closing in on the target - E3M9, rockets took the
 // Cyberdemon (4000, no splash) to half in the 30 s, and as it wore off the
 // bot stood 190 from it, and died to its rockets.
@@ -7070,6 +7075,10 @@ static void UpdateRetreat(const player_t *player)
         {
             StopRetreat("the fight is over");
         }
+        else if (K_Combat_Invulnerable())
+        {
+            StopRetreat("invulnerable");
+        }
         else if (Distance(me, retreat_points[retreat_num_points - 1]) < RETREAT_NEAR)
         {
             StopRetreat(retreat_pack ? "out of the pack's sight"
@@ -7085,7 +7094,7 @@ static void UpdateRetreat(const player_t *player)
             StopRetreat("retreated long enough");
         }
     }
-    else if (leveltime >= retreat_again && !bfg_pending
+    else if (leveltime >= retreat_again && !bfg_pending && !K_Combat_Invulnerable()
           && (seen_tics >= RETREAT_AFTER || hard_pressed >= RETREAT_AFTER
               || (pack_exposed >= RETREAT_AFTER && leveltime >= pack_again)))
     {
@@ -8832,7 +8841,7 @@ static void UpdatePeek(const player_t *player)
     k_vec2_t spot, hide;
     boolean found;
 
-    if (!battle || status.target < 0 || holding || retreating)
+    if (!battle || status.target < 0 || holding || retreating || K_Combat_Invulnerable())
     {
         peeking = false;
         peek_mo = NULL;
@@ -9902,6 +9911,11 @@ int K_Combat_Boss(void)
 int K_Combat_Chasing(void)
 {
     return players[consoleplayer].powers[pw_invulnerability] >= CHASE_LEFT;
+}
+
+int K_Combat_Invulnerable(void)
+{
+    return players[consoleplayer].powers[pw_invulnerability] >= INVULN_BOLD;
 }
 
 int K_Combat_Outmatched(void)

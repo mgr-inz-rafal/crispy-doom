@@ -408,8 +408,8 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // player anywhere, and running gives up the shots (E1M8: falling back from
 // the two barons, it died 3 s later, where it had stood and won before). Not
 // while holding already (MAP10: holding short of ten monsters as they came,
-// the bot fell back 1331 units and died on the way), nor invulnerable for a
-// chase (ConsiderChase), nor further than
+// the bot fell back 1331 units and died on the way), nor invulnerable
+// (K_Combat_Invulnerable: nothing to fall back from), nor further than
 // FALL_REACH; not again for FALL_AGAIN; with no such area, looked for again
 // in a second.
 #define FALL_LOSS 25
@@ -542,7 +542,8 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // places after EXPLORE_MOST spent on them in a level. None by a walk-over
 // exit line (K_Specials_ByExitLine): passed on the way out anyway, and gone
 // to, the player may run on over it (E3M5: an area 44 off the exit line, the
-// level ended the tic after it was reached); nor any item. An explorer's sweep
+// level ended the tic after it was reached); nor any item; nor any under a
+// crusher (K_Specials_UnderCrusher). An explorer's sweep
 // before the exit is for every level, and for the places not seen yet too,
 // any way off (PLACE_SWEEP_REACH; E1M2: those left lay 8000 to 13000 off,
 // the other half of the map), the nearest by the way there first, not the
@@ -4387,7 +4388,8 @@ static boolean ConsiderItems(goal_t *goal)
             distance = SDL_min(distance, 2.0 * RouteDistance(path, nav->target, start, item->at));
         }
 
-        if (!item->present || item->by_exit || reach <= 0.0 || distance > reach
+        if (!item->present || item->by_exit || item->under_crusher || reach <= 0.0
+         || distance > reach
          || leveltime < item_skip[i] || IsFailed(GOAL_ITEM, i) || OnChain(i)
          || (fighting && !item->urgent)
          || (detour_at >= 0 && !stacking && !GoesFirst(item, critical))
@@ -4705,10 +4707,11 @@ static boolean RoomAt(int cell, k_vec2_t *spot)
         && K_Map_CellAt(spot->x, spot->y) == cell;
 }
 
-// Whether a point lies by a walk-over exit line (K_Specials_ByExitLine).
-static boolean NearExitLine(k_vec2_t at)
+// Whether a point is no spot to go to: by a walk-over exit line
+// (K_Specials_ByExitLine), or under a crusher (K_Specials_UnderCrusher).
+static boolean OffLimits(k_vec2_t at)
 {
-    return K_Specials_ByExitLine(at.x, at.y);
+    return K_Specials_ByExitLine(at.x, at.y) || K_Specials_UnderCrusher(at.x, at.y);
 }
 
 // An explorer's places, on level load: the areas worth a visit and the
@@ -4747,7 +4750,7 @@ static void BuildPlaces(void)
             fits = RoomAt(areamap->cells[area->first_cell + i], &place->spot);
         }
 
-        if (fits && !NearExitLine(place->spot))
+        if (fits && !OffLimits(place->spot))
         {
             place->area = a;
             place->sector = -1;
@@ -4778,7 +4781,7 @@ static void BuildPlaces(void)
             }
         }
 
-        if (largest > 0.0 && !NearExitLine(place->spot))
+        if (largest > 0.0 && !OffLimits(place->spot))
         {
             place->area = -1;
             place->sector = i;
@@ -5246,6 +5249,10 @@ static boolean RunWaits(const goal_t *goal, const k_item_t *item)
 // medikit at LOW health, the bot fought an arachnotron by the walk-over line
 // pushed for it, and died). With nothing to go for, fights go on as before:
 // running to nowhere is no safer, and cover comes with dodging (C3).
+// Invulnerable (K_Combat_Invulnerable), no fight is run out of for health
+// nor fallen back from: there is nothing to run from (the user) - the
+// health still gone for, as any item; for ammo, run on, the monsters
+// harmless meanwhile.
 static void UpdateEscape(void)
 {
     const goal_t *goal = NULL;
@@ -5256,7 +5263,7 @@ static void UpdateEscape(void)
 
     // Falling back to a safe area, the fix in its way worked too: the fight
     // is broken off.
-    if (FallingBack() >= 0)
+    if (FallingBack() >= 0 && !K_Combat_Invulnerable())
     {
         dashing = -1;
         K_Combat_Escape("falling back to a safe area");
@@ -5282,7 +5289,8 @@ static void UpdateEscape(void)
 
     if (item->escape)
     {
-        if (RunWaits(goal, item))
+        if (RunWaits(goal, item)
+         || (item->kind == K_ITEM_HEALTH && K_Combat_Invulnerable()))
         {
             K_Combat_Escape(NULL);
             return;
@@ -5853,7 +5861,7 @@ static boolean ConsiderFallBack(void)
     goal_t *goal;
 
     if (!K_Combat_GetStatus()->battle || K_Combat_GetStatus()->holding
-     || leveltime < fall_again || depth >= MAX_GOALS - 1 || K_Combat_Chasing()
+     || leveltime < fall_again || depth >= MAX_GOALS - 1 || K_Combat_Invulnerable()
      || FallingBack() >= 0 || !K_Map_GetPlayer(&player)
      || (here = K_Area_Of(player.cell)) < 0 || K_Area_Safe(here))
     {

@@ -1604,12 +1604,21 @@ void K_Map_SectorHeights(int sector, double *floor, double *ceiling)
 
 double K_Map_FloorDamage(int sector)
 {
-    return K_Map_SuitFloorDamage(sector, players[consoleplayer].powers[pw_ironfeet] > 0);
+    return K_Map_SuitFloorDamage(sector, K_Map_SuitTics() > 0);
 }
+
+// Invulnerable, floors that hurt do not (P_DamageMobj: nothing under 1000 of
+// damage): as a suit that wears off INVULN_SPARE early (k_combat.c:
+// INVULN_BOLD), off them by then (the user: nothing to protect itself from
+// while invulnerable, but all of it again before it wears off).
+#define INVULN_SPARE (4 * TICRATE)
 
 int K_Map_SuitTics(void)
 {
-    return players[consoleplayer].powers[pw_ironfeet];
+    const player_t *player = &players[consoleplayer];
+
+    return SDL_max(player->powers[pw_ironfeet],
+                   player->powers[pw_invulnerability] - INVULN_SPARE);
 }
 
 double K_Map_SuitFloorDamage(int sector, int suit)
