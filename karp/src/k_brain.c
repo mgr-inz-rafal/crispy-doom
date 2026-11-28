@@ -339,6 +339,35 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 #define FIX_WORK 300.0
 #define FIX_SPOTS 8
 
+// The way out (the user, 2026-11-28 - E3M4: the chaingun's pit, gone into
+// and crushed in; "imagine the bot needs a BFG"): a goal's spot - a key, a
+// switch, an item, a place - with the way from it back to where the player
+// is shut where a switch or walk-over line opens it, none of whose spots can
+// be reached from there, only from here: that fix first (WayOut), as a
+// human presses the switch that raises the pit's floor and then goes for
+// what lies in it. Looked at once a goal, as it is planned (out_checked); an
+// item or a place with its way on out so is gone for through that fix
+// (ItemDetour). The fix worked, its sector settled (OUT_SETTLE at most,
+// looked at every OUT_LOOK), the way out is looked at again: a fix may do
+// nothing (E3M4: switch 218 raises the pit's floor, but not while the
+// crusher holds the sector - one mover a sector, EV_DoFloor skips it). Still
+// shut, or with no way out at all, a key or a switch is gone for all the
+// same - needed, and the way out may be one the planner cannot see - an item
+// or a place not. Teleporters are ways like any. Decoys - a key whose way
+// always kills, another door to the exit - are not looked for (the user: no
+// analysis of the whole level).
+#define OUT_SETTLE (5 * TICRATE)
+#define OUT_LOOK (TICRATE / 2)
+
+// A sector whose fix was worked for a way out and left it shut is no fix
+// for one for OUT_FUTILE, doubled each time (MAX_FUTILE sectors at once): no
+// item or place behind it is gone for meanwhile (E3M4, the crusher running:
+// switch 217 walked to and pressed for nothing ten times in 4 minutes, for
+// the five things in the twin pit, one by one). The goals that need the
+// sector on the way to the exit are not held back.
+#define OUT_FUTILE (3 * 60 * TICRATE)
+#define MAX_FUTILE 8
+
 // Telefrags (the user: map designers shut a monster in on a teleporter's
 // landing spot for the player to kill by teleporting onto it - E4M2's
 // Cyberdemon, caged with the BFG; P_TeleportMove kills whatever the player
@@ -642,6 +671,15 @@ typedef struct
                                 // firing spot, combat fighting
     boolean fixable;            // GOAL_ITEM: gone for through a fix in its
                                 // way (FIX_WORK), pushed in front of it
+    boolean out_checked;        // the way back out of its spot looked at
+                                // (WayOut)
+    boolean out_pushed;         // and a fix pushed for it first, of sector
+    int out_sector;             // out_sector; first planned again after it
+    int out_since;              // at out_since (OUT_SETTLE)
+    boolean out_fix;            // GOAL_TRIGGER: pushed to open the way out of
+                                // the goal under it first (WayOut) - not
+                                // dropped for that goal's open way in
+                                // (DropNeedless)
     double detour;              // GOAL_ITEM, GOAL_PLACE: how far out of the
                                 // way when added (K_Brain_Activity)
     boolean fallback;           // GOAL_GOTO: falling back to a safe area out
@@ -748,6 +786,16 @@ static int *line_last;              // per line, when it was last chosen
 static k_path_t scratch;
 static k_path_t probe;              // routes looked at while scratch is in use
 static k_path_t fix_probe;          // routes to and from a fix an item is behind
+static k_path_t out_probe;          // the way out of a goal's spot (WayOut)
+
+// Sectors whose fix left a way out shut (OUT_FUTILE): till when, how often.
+static struct
+{
+    int sector;
+    int until;
+    int count;
+} futile[MAX_FUTILE];
+static int num_futile;
 
 // Areas (k_area.h) the route left goes through, marked route_stamp; those a
 // detour has counted already, marked risk_stamp; those the way to an item
@@ -2604,7 +2652,11 @@ static boolean HasOpenWay(const goal_t *goal, const k_pose_t *player)
 // the item and the fixes pushed for it count (Doom II MAP04: the switch for
 // the bars before a shotgun was dropped with the shotgun, every second); so
 // is a telefrag, a fall back, a way back opened (ConsiderWayBack), a wander
-// out of a loop (BreakLoop), and a chase (ConsiderChase). Each goal is looked at with the stack as
+// out of a loop (BreakLoop), and a chase (ConsiderChase). Nor is a fix
+// pushed for the way out of the goal under it (WayOut) dropped for that
+// goal's way in: open, it is the trap (E3M4: the switch that raises the
+// chaingun's pit dropped the tic it was pushed, the bot in and crushed).
+// Each goal is looked at with the stack as
 // it would be once those above it are gone, as it is planned then: a fix on
 // the stack is not allowed again (Allowed), and the crossing it is for costs
 // a route as one nothing fixes (Doom II MAP15: at 10 health, with GET RED KEY
@@ -2639,7 +2691,7 @@ static boolean DropNeedless(void)
 
     for (i = base; i < top - 1; ++i)
     {
-        if (goals[i].type == GOAL_GOTO)
+        if (goals[i].type == GOAL_GOTO || goals[i + 1].out_fix)
         {
             continue;
         }
@@ -2883,6 +2935,70 @@ static int KeepOff(int line)
         && (explorer || (exit_kind >= 0 && (secret != 0) != exit_kind));
 }
 
+// The way out of a spot (WayOut).
+typedef enum
+{
+    WAY_OUT_OPEN,
+    WAY_OUT_INSIDE,             // shut where a fix reached from the spot opens it
+    WAY_OUT_OUTSIDE,            // shut where only a fix reached from outside does
+    WAY_OUT_SHUT,               // shut otherwise, or lost
+} wayout_t;
+
+static wayout_t WayOut(k_vec2_t spot, k_vec2_t to, k_vec2_t start, int start_cell, goal_t *fix,
+                       k_vec2_t *at, double *way);
+
+// The entry for a sector whose fix left a way out shut (OUT_FUTILE), or -1.
+static int FutileIndex(int sector)
+{
+    int i;
+
+    for (i = 0; i < num_futile; ++i)
+    {
+        if (futile[i].sector == sector)
+        {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+static boolean Futile(int sector)
+{
+    int i = FutileIndex(sector);
+
+    return i >= 0 && leveltime < futile[i].until;
+}
+
+// The sector's fix worked for a way out, left shut: no fix for one a while.
+// The list full, in place of the one due first.
+static void SetFutile(int sector)
+{
+    int i = FutileIndex(sector), k;
+
+    if (i < 0 && num_futile < MAX_FUTILE)
+    {
+        i = num_futile++;
+        futile[i].count = 0;
+    }
+    else if (i < 0)
+    {
+        for (i = 0, k = 1; k < num_futile; ++k)
+        {
+            if (futile[k].until < futile[i].until)
+            {
+                i = k;
+            }
+        }
+
+        futile[i].count = 0;
+    }
+
+    futile[i].sector = sector;
+    futile[i].until = leveltime + (OUT_FUTILE << SDL_min(futile[i].count, 3));
+    ++futile[i].count;
+}
+
 static void PlanGoal(goal_t *goal)
 {
     static candidate_t candidates[MAX_CANDIDATES];
@@ -3094,6 +3210,80 @@ static void PlanGoal(goal_t *goal)
                        candidates[i].what, text);
             KeepReason(reason);
             ++waitable;
+        }
+    }
+
+    // The way back out of the spot (WayOut): shut but for a fix worked from
+    // out here, that first, once a goal; looked at again once it is worked.
+    if (best_open >= 0
+     && (goal->type == GOAL_KEY || goal->type == GOAL_TRIGGER || goal->type == GOAL_ITEM
+         || goal->type == GOAL_PLACE))
+    {
+        goal_t outside;
+        k_vec2_t at;
+        double to_fix = 0.0;
+
+        if (goal->out_pushed)
+        {
+            if (goal->out_since == 0)
+            {
+                goal->out_since = SDL_max(leveltime, 1);
+            }
+
+            if (K_Graph_SectorBusy(goal->out_sector) && leveltime - goal->out_since < OUT_SETTLE)
+            {
+                M_snprintf(goal->note, sizeof(goal->note), "waiting for sector %d to settle - "
+                           "the way out of the %s", goal->out_sector, candidates[best_open].what);
+                goal->retry_tic = leveltime + OUT_LOOK;
+                return;
+            }
+
+            goal->out_pushed = false;
+
+            if (WayOut(candidates[best_open].at, start, start, player.cell, &outside, &at,
+                       &to_fix) > WAY_OUT_INSIDE)
+            {
+                SetFutile(goal->out_sector);
+
+                if (goal->type == GOAL_ITEM || goal->type == GOAL_PLACE)
+                {
+                    M_snprintf(reason, sizeof(reason), "the way back out of the %s stays shut, "
+                               "sector %d worked", candidates[best_open].what, goal->out_sector);
+                    FailGoal(reason);
+                    return;
+                }
+
+                K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: the way back out of the %s stays shut, "
+                      "sector %d worked - gone for all the same", name, candidates[best_open].what,
+                      goal->out_sector);
+            }
+        }
+        else if (!goal->out_checked && depth < MAX_GOALS)
+        {
+            goal->out_checked = true;
+
+            if (WayOut(candidates[best_open].at, start, start, player.cell, &outside, &at,
+                       &to_fix) == WAY_OUT_OUTSIDE)
+            {
+                goal_t *fix = Push(GOAL_TRIGGER, outside.param);
+                char fix_name[64];
+
+                fix->portal = outside.portal;
+                fix->from = outside.from;
+                fix->want = outside.want;
+                fix->pinch_cell = outside.pinch_cell;
+                fix->pinch_at = outside.pinch_at;
+                fix->out_fix = true;
+                goal->out_pushed = true;
+                goal->out_sector = outside.param;
+                goal->out_since = 0;
+                M_snprintf(goal->note, sizeof(goal->note), "the way back out of the %s is shut, "
+                           "opened only from out here", candidates[best_open].what);
+                GoalName(fix, fix_name, sizeof(fix_name));
+                K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: %s - added %s first", name, goal->note,
+                      fix_name);
+                return;
+            }
         }
     }
 
@@ -3808,20 +3998,47 @@ static double RouteDistance(const k_path_t *path, int from, k_vec2_t start, k_ve
     return best;
 }
 
-// A route that is open, or (fixed) blocked where the fix of that type and
-// param opens it: the fix for it (RouteFix) is that one. However many
-// crossings it is: the bars of one sector are a crossing each (Doom II
-// MAP04: twelve, the shotguns behind them left).
-static boolean OpenOrFixed(const k_path_t *path, boolean fixed, goal_type_t type, int param)
+// Whether one line moves the sector both ways wanted (LineHelps): working it
+// for the one does the other.
+static boolean OneLineHelps(int sector, int want, int other)
+{
+    int i;
+
+    for (i = 0; i < K_Specials_TriggerCount(sector); ++i)
+    {
+        int line = K_Specials_TriggerLine(sector, i);
+
+        if (LineHelps(line, want) && LineHelps(line, other))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// A route that is open, or (fixed) blocked where the fix of that type,
+// param and want opens it: the fix for it (RouteFix) is that one - for a
+// sector moved, one its lines make both ways wanted (OneLineHelps; the
+// user's E3M4: the way into the chaingun's pit wanted headroom, the
+// crusher's lines round it raise its ceiling; the way out wanted its floor
+// up, which only a switch outside does - both "sector 95", and the bot
+// went in and was crushed). However many crossings it is: the bars of one
+// sector are a crossing each (Doom II MAP04: twelve, the shotguns behind
+// them left).
+static boolean OpenOrFixed(const k_path_t *path, boolean fixed, goal_type_t type, int param,
+                           int want)
 {
     goal_type_t fix_type;
-    int fix_param, want, portal, from, key_door;
+    int fix_param, fix_want, portal, from, key_door;
     boolean later;
 
     return path->result == K_PATH_FOUND
         || (fixed && path->result == K_PATH_BLOCKED
-            && RouteFix(path, &fix_type, &fix_param, &want, &portal, &from, &later, &key_door)
-            && fix_type == type && fix_param == param);
+            && RouteFix(path, &fix_type, &fix_param, &fix_want, &portal, &from, &later,
+                        &key_door)
+            && fix_type == type && fix_param == param
+            && (type != GOAL_TRIGGER || OneLineHelps(param, want, fix_want)));
 }
 
 // Marks the areas the route goes through from its route cell `from` on
@@ -3946,6 +4163,84 @@ static void OrderFixCandidates(k_vec2_t start, k_vec2_t spot, int count)
     }
 }
 
+// The way out of a spot (from it on to `to`): open; shut where a switch or
+// walk-over line opens it (RouteFix; no key, no barrel) - one of whose spots
+// the player reaches from the spot (inside), or none of them but one from
+// start (outside: the nearest by the way there in at and way, the fix's goal
+// in fix - type, param, want and where); or shut otherwise, or lost. The
+// FIX_SPOTS with the least way through them looked at (OrderFixCandidates).
+static wayout_t WayOut(k_vec2_t spot, k_vec2_t to, k_vec2_t start, int start_cell, goal_t *fix,
+                       k_vec2_t *at, double *way)
+{
+    goal_type_t type;
+    int param, want, portal, from, key_door, count, i, best = -1;
+    boolean later;
+
+    K_Path_Find(&out_probe, spot, -1, to);
+
+    if (out_probe.result == K_PATH_FOUND)
+    {
+        return WAY_OUT_OPEN;
+    }
+
+    if (out_probe.result != K_PATH_BLOCKED
+     || !RouteFix(&out_probe, &type, &param, &want, &portal, &from, &later, &key_door)
+     || type != GOAL_TRIGGER || key_door >= 0 || !Allowed(GOAL_TRIGGER, param)
+     || Futile(param))
+    {
+        return WAY_OUT_SHUT;
+    }
+
+    memset(fix, 0, sizeof(*fix));
+    fix->type = type;
+    fix->param = param;
+    fix->want = want;
+    fix->portal = portal;
+    fix->from = from;
+    fix->pinch_cell = -1;
+    fix->chosen.line = -1;
+
+    if (portal < 0)
+    {
+        fix->pinch_cell = from;
+        fix->pinch_at = out_probe.blocked_at;
+    }
+
+    count = Candidates(fix, fix_candidates, MAX_CANDIDATES);
+    OrderFixCandidates(start, spot, count);
+    count = SDL_min(count, FIX_SPOTS);
+
+    // Worked from the spot: nothing to do first.
+    for (i = 0; i < count; ++i)
+    {
+        K_Path_Find(&fix_probe, spot, -1, fix_candidates[fix_order[i]].at);
+
+        if (fix_probe.result == K_PATH_FOUND)
+        {
+            return WAY_OUT_INSIDE;
+        }
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        K_Path_Find(&fix_probe, start, start_cell, fix_candidates[fix_order[i]].at);
+
+        if (fix_probe.result == K_PATH_FOUND && (best < 0 || fix_probe.length < *way))
+        {
+            best = fix_order[i];
+            *way = fix_probe.length;
+        }
+    }
+
+    if (best < 0)
+    {
+        return WAY_OUT_SHUT;
+    }
+
+    *at = fix_candidates[best].at;
+    return WAY_OUT_OUTSIDE;
+}
+
 // The extra way an item takes: there and on to where the route goes, less
 // the way left; the way there (the work at a fix counted); and the health
 // the floors take there and on, less what they take on the way left. Ways
@@ -3960,14 +4255,15 @@ static void OrderFixCandidates(k_vec2_t start, k_vec2_t spot, int count)
 // through them first (OrderFixCandidates), FIX_SPOTS at most, and none
 // that could not beat the best way found (the user, E1M9: a box behind
 // barrels looked at through all 48 spots round them, two route searches
-// each, every second, the game stalling).
+// each, every second, the game stalling). The way on shut but for a fix
+// worked only from outside (WayOut): through that fix first.
 static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
                           double remaining, double remaining_damage, boolean fixes,
                           double wait_most, double *detour, double *way, double *damage,
                           boolean *fixed, double *risk, double *through)
 {
     goal_type_t type = GOAL_GOTO;
-    int param = -1, want, portal, from, key_door, count, i;
+    int param = -1, want = 0, portal, from, key_door, count, i;
     int spot_area = K_Area_Of(K_Map_CellAt(spot.x, spot.y));
     boolean later;
     double there = -1.0, there_damage = 0.0, there_risk = 0.0, there_through = 0.0;
@@ -4046,7 +4342,7 @@ static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
 
             K_Path_Find(&fix_probe, at, -1, spot);
 
-            if (OpenOrFixed(&fix_probe, true, type, param)
+            if (OpenOrFixed(&fix_probe, true, type, param, want)
              && to_fix_wait + fix_probe.wait <= wait_most
              && (there < 0.0
                  || to_fix + fix_probe.length + fix_probe.wait * WAIT_WAY + FIX_WORK < there))
@@ -4075,9 +4371,21 @@ static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
     K_Path_Find(&probe, spot, -1, end);
     K_Graph_AssumeOpen(-1);
 
-    if (!OpenOrFixed(&probe, *fixed, type, param))
+    // Out only through a fix worked from outside: through that fix first
+    // (WayOut; PlanGoal pushes it), the way to it and on to the spot
+    // counted instead of the way there.
+    if (!OpenOrFixed(&probe, *fixed, type, param, want))
     {
-        return false;
+        goal_t outside;
+        k_vec2_t at;
+        double to_fix = 0.0;
+
+        if (WayOut(spot, end, start, cell, &outside, &at, &to_fix) != WAY_OUT_OUTSIDE)
+        {
+            return false;
+        }
+
+        there = to_fix + FIX_WORK + K_Path_LeastWay(at, spot);
     }
 
     *detour = SDL_max(0.0, there + probe.length + probe.wait * WAIT_WAY - remaining);
@@ -5832,7 +6140,7 @@ static boolean FallBackWay(k_vec2_t start, int cell, k_vec2_t spot, int here, do
         to_fix = fix_probe.length;
         K_Path_Find(&fix_probe, fix_candidates[i].at, -1, spot);
 
-        if (OpenOrFixed(&fix_probe, true, type, param) && !ThroughMonsters(&fix_probe, here)
+        if (OpenOrFixed(&fix_probe, true, type, param, want) && !ThroughMonsters(&fix_probe, here)
          && to_fix + fix_probe.length <= FALL_REACH
          && (!*fixed || to_fix + fix_probe.length < *length))
         {
@@ -6374,6 +6682,7 @@ void K_Brain_Reset(void)
 
     depth = 0;
     num_failed = 0;
+    num_futile = 0;
     outcome[0] = '\0';
     exit_wanted = K_AutoplayEnabled();
     item_check_tic = 0;
