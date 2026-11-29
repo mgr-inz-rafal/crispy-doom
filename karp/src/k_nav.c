@@ -3822,7 +3822,8 @@ static boolean EscapeSpot(k_vec2_t at, const k_pose_t *pose, k_vec2_t *spot)
             }
 
             cost = probe.length
-                 + (probe.damage + K_Combat_Danger(to.x, to.y, CellFloor(cell), &boss)) * HEALTH_WAY
+                 + (probe.damage + K_Combat_Danger(to.x, to.y, CellFloor(cell), &boss, NULL))
+                   * HEALTH_WAY
                  + (Hash(seed + (unsigned int) n) % 1024) / 1024.0 * ESCAPE_JITTER;
 
             if (cost < best)

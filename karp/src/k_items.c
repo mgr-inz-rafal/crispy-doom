@@ -242,6 +242,21 @@ static const int ammo_comfort[NUMAMMO] = { 80, 25, 100, 10 };   // clip, shell, 
 #define HERE_TICS 8
 #define PISTOL_START_GUARDS 0.25
 
+// An item whose tough guards would take more than GUARD_FIREPOWER of the
+// firepower in hand to kill (K_Combat_Danger: firepower), less what the item
+// itself adds to it (ammo, a weapon, a backpack: K_Combat_FirepowerGain), is
+// left for now (costly), looked at again each second, as the arsenal grows
+// (the user, MADDOOM E3M4: the blue armour fought for against the baron on
+// it, the bot helpless against the monsters after - "what firepower is going
+// to be left after the fight"). Over half: at 0.3 the armour was left from
+// pistol starts at 42 and 43%, never gone back for, and both runs died
+// without it, where the old build took it and finished; and ammo was left
+// while firepower was LOW, guarded for more than all of it, which left the
+// bot with none. Not what beats a monster the player is outgunned by, nor a
+// weapon at a pistol start (first), nor health at CRITICAL, nor
+// invulnerability.
+#define GUARD_FIREPOWER 0.5
+
 // An item's guards and pickup spot are looked at every LOOK_TICS, the items
 // spread over the tics.
 #define LOOK_TICS TICRATE
@@ -256,6 +271,8 @@ typedef struct
     double z;               // the floor it lies on
     double guards;          // what its guards would cost, all of them
     double boss;            // of that, the Cyberdemons and spider masterminds
+    double firepower;       // what killing the tough ones would take of the
+                            // firepower in hand (GUARD_FIREPOWER)
     int seen;               // the tic it was last found, plus one
     int looked_tic;         // when its guards and spot were last looked at
     int next;               // in its bucket, -1 at the end
@@ -271,6 +288,8 @@ static int capacity;
 static int buckets[BUCKETS];
 static double danger_here;
 static double boss_here;            // of that, the Cyberdemons and spider masterminds
+static double firepower_here;       // what killing the tough ones would take
+                                    // of the firepower in hand
 static boolean sweep;              // the brain sweeps before the exit
 static boolean explore;             // -karpattitude explorer (EXPLORE_WORTH)
 static boolean suit_paced;          // suits left lying for now (SUIT_NEXT)
@@ -535,20 +554,11 @@ static boolean BeatsWith(const player_t *player, const entry_t *entry)
 }
 
 // P_GiveAmmo: clips of ammo (0 for half of one), doubled on the easiest and
-// hardest skills, halved when dropped, up to the most the player carries.
-// Each round below the comfortable level is worth up to SCARCE times as
-// much, the more the fewer there were before it: 1 + (SCARCE - 1) * (1 -
-// before / comfortable), added up over the rounds.
-static double AmmoWorth(const player_t *player, ammotype_t ammo, int clips, boolean dropped)
+// hardest skills, halved when dropped, up to `most` - the rounds it gives.
+static int GivenRounds(const player_t *player, ammotype_t ammo, int clips, boolean dropped,
+                       int most)
 {
     int num = clips > 0 ? clips * clip_ammo[ammo] : clip_ammo[ammo] / 2;
-    double comfort = ammo_comfort[ammo], scarce = 0.0;
-    int have = player->ammo[ammo], below;
-
-    if (ammo == am_noammo || player->ammo[ammo] >= player->maxammo[ammo])
-    {
-        return 0.0;
-    }
 
     if (gameskill == sk_baby || gameskill == sk_nightmare)
     {
@@ -560,7 +570,75 @@ static double AmmoWorth(const player_t *player, ammotype_t ammo, int clips, bool
         num = SDL_max(num >> 1, 1);
     }
 
-    num = SDL_min(num, player->maxammo[ammo] - player->ammo[ammo]);
+    return SDL_max(0, SDL_min(num, most - player->ammo[ammo]));
+}
+
+// What the item gives of each ammo (ammotype_t), into rounds: an ammo item's
+// (GivenRounds), a weapon's two clips (one dropped), a backpack's clip of
+// each up to twice the most carried; and the weapon it gives, or NUMWEAPONS.
+// False if it gives neither.
+static boolean Gives(const player_t *player, const entry_t *entry, int *rounds, int *weapon)
+{
+    weapontype_t given;
+    ammotype_t ammo;
+    int clips, a;
+
+    *weapon = NUMWEAPONS;
+
+    for (a = 0; a < NUMAMMO; ++a)
+    {
+        rounds[a] = 0;
+    }
+
+    if (AmmoItem(entry->sprite, &ammo, &clips))
+    {
+        rounds[ammo] = GivenRounds(player, ammo, clips, entry->item.dropped,
+                                   player->maxammo[ammo]);
+        return true;
+    }
+
+    if (WeaponItem(entry->sprite, &given))
+    {
+        ammo = weaponinfo[given].ammo;
+        *weapon = given;
+
+        if (ammo != am_noammo)
+        {
+            rounds[ammo] = GivenRounds(player, ammo, 2, entry->item.dropped,
+                                       player->maxammo[ammo]);
+        }
+
+        return true;
+    }
+
+    if (entry->sprite == SPR_BPAK)
+    {
+        for (a = 0; a < NUMAMMO; ++a)
+        {
+            rounds[a] = GivenRounds(player, a, 1, false,
+                                    player->maxammo[a] * (player->backpack ? 1 : 2));
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
+// Each round below the comfortable level is worth up to SCARCE times as
+// much, the more the fewer there were before it: 1 + (SCARCE - 1) * (1 -
+// before / comfortable), added up over the rounds.
+static double AmmoWorth(const player_t *player, ammotype_t ammo, int clips, boolean dropped)
+{
+    double comfort = ammo_comfort[ammo], scarce = 0.0;
+    int have = player->ammo[ammo], below, num;
+
+    if (ammo == am_noammo || player->ammo[ammo] >= player->maxammo[ammo])
+    {
+        return 0.0;
+    }
+
+    num = GivenRounds(player, ammo, clips, dropped, player->maxammo[ammo]);
 
     if (!Usable(player, ammo))
     {
@@ -927,7 +1005,7 @@ void K_Items_Tick(void)
     if (leveltime % HERE_TICS == 0)
     {
         danger_here = K_Combat_Danger(ToMap(player->mo->x), ToMap(player->mo->y),
-                                      ToMap(player->mo->floorz), &boss_here);
+                                      ToMap(player->mo->floorz), &boss_here, &firepower_here);
     }
 
     health_reach = condition->health == K_NEED_CRITICAL ? REACH_ANY : REACH_MOST;
@@ -941,6 +1019,7 @@ void K_Items_Tick(void)
         k_item_t *item = &entry->item;
         double weight = 1.0, carried;
         weapontype_t weapon;
+        int rounds[NUMAMMO], gives_weapon;
 
         item->present = entry->seen == stamp;
         item->spare = item->present && entry->sprite == SPR_SUIT && suit_paced;
@@ -970,7 +1049,8 @@ void K_Items_Tick(void)
         if ((item->worth > 0.0 || item->swept)
          && ((leveltime + i) % LOOK_TICS == 0 || leveltime - entry->looked_tic > LOOK_TICS))
         {
-            entry->guards = K_Combat_Danger(item->at.x, item->at.y, entry->z, &entry->boss);
+            entry->guards = K_Combat_Danger(item->at.x, item->at.y, entry->z, &entry->boss,
+                                            &entry->firepower);
             item->reachable = K_Graph_PickupSpot(item->at, &item->spot);
             item->num_off = item->reachable
                           ? K_Graph_PickupSpotsOff(item->at, item->off, K_ITEM_OFF) : 0;
@@ -992,6 +1072,17 @@ void K_Items_Tick(void)
          && PistolOnly(player))
         {
             item->danger *= PISTOL_START_GUARDS;
+        }
+
+        // Of the firepower in hand, what its guards would take beyond those
+        // fought where the player is anyway, less what it gives back
+        // (GUARD_FIREPOWER).
+        item->firepower = SDL_max(0.0, entry->firepower - firepower_here);
+
+        if (item->firepower > 0.0 && Gives(player, entry, rounds, &gives_weapon))
+        {
+            item->firepower = SDL_max(0.0, item->firepower
+                                           - K_Combat_FirepowerGain(rounds, gives_weapon));
         }
 
         entry->sweep_reach = item->swept && item->reachable && item->danger < ROOM_DANGER
@@ -1106,6 +1197,16 @@ void K_Items_Tick(void)
         if (explore && item->danger < ROOM_DANGER && Collected(player, entry))
         {
             item->reach = SDL_max(item->reach, EXPLORE_REACH * (1.0 - item->danger / ROOM_DANGER));
+        }
+
+        // Not now, its guards too dear (GUARD_FIREPOWER).
+        item->costly = item->firepower > GUARD_FIREPOWER && !item->beats && !item->first
+                    && !item->invuln
+                    && !(item->kind == K_ITEM_HEALTH && condition->health == K_NEED_CRITICAL);
+
+        if (item->costly)
+        {
+            item->reach = 0.0;
         }
 
         // Its guards cannot hurt the player once it is picked up.

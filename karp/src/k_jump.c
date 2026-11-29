@@ -102,6 +102,14 @@ static const double ray_angles[] = { 0.0, 25.0, -25.0, 45.0, -45.0 };
 // stairs are not that uncommon"). Nav walks it no faster (k_nav.c).
 #define STEP_THRUST 0.2
 
+// A strip's edge, as StripBeyond finds it.
+enum
+{
+    STRIP_NONE,
+    STRIP_STRAIGHT,         // a floor straight out from along it
+    STRIP_SLANTED,          // only 45 degrees off, or from its ends: a walk only
+};
+
 // A run gives up after this many tics (about 1100 units at full speed).
 #define MAX_TICS 70
 
@@ -891,21 +899,30 @@ static double RunUp(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
 // drops from: with the longest run-up there is room for, and with a short
 // one, which a gap that needs little speed takes without first backing up
 // (Doom II MAP08: pillars that sink once stepped on). If neither makes it,
-// off a strip's edge, a walk from the short one (STEP_THRUST); then with a
-// long run-up over steps, if that is longer.
-static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_sector,
-                    boolean strip)
+// off a strip's edge (StripBeyond), a walk from the short one (STEP_THRUST);
+// then with a long run-up over steps, if that is longer. Off an edge only a
+// slanted look found a strip from (STRIP_SLANTED), the walk alone.
+static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_sector, int strip)
 {
     double back = RunUp(at, dir, from_floor, from_sector, RUNUP_MAX, false);
     double far;
-    boolean found = TryStart(Back(at, dir, back), dir, MARGIN_THRUST, false, 1.0);
+    boolean found = false;
+
+    if (strip == STRIP_SLANTED)
+    {
+        TryStart(Back(at, dir, SDL_min(back, RUNUP_SHORT)), dir, MARGIN_THRUST, false,
+                 STEP_THRUST);
+        return;
+    }
+
+    found = TryStart(Back(at, dir, back), dir, MARGIN_THRUST, false, 1.0);
 
     if (back > RUNUP_SHORT)
     {
         found = TryStart(Back(at, dir, RUNUP_SHORT), dir, MARGIN_THRUST, false, 1.0) || found;
     }
 
-    if (!found && strip)
+    if (!found && strip == STRIP_STRAIGHT)
     {
         found = TryStart(Back(at, dir, SDL_min(back, RUNUP_SHORT)), dir, MARGIN_THRUST, false,
                          STEP_THRUST);
@@ -936,24 +953,28 @@ static boolean InBox(k_vec2_t p, const k_vec2_t *min, const k_vec2_t *max)
 // than the player between two floors a step apart, which the engine steps
 // across, the box on both (the user, E2M7: the box of shells on a crate
 // up small crates 16 apart, the room's floor 8 wide between the first two).
-// Looked for straight out and 45 degrees to either side, from along the
-// edge and its ends: crates set at an angle meet corner to corner (MADDOOM
-// E3M4: the shotgun's, the first two 14 apart across their corners, straight
-// out from either one's sides nothing).
-static boolean StripBeyond(const k_portal_t *portal, k_vec2_t normal, double from_floor,
-                           double low)
+// Looked for straight out from along the edge (STRIP_STRAIGHT), else 45
+// degrees to either side and from its ends too: crates set at an angle meet
+// corner to corner (MADDOOM E3M4: the shotgun's, the first two 14 apart
+// across their corners, straight out from either one's sides nothing) -
+// STRIP_SLANTED, where only a walk is tried: the full search off the edges
+// that made, Doom II MAP14 had a jump more, a run off a wall's foot 60 units
+// across, found as if sector 155 had moved, and with it the brain planned
+// its first goal another way and went round between two switches for good.
+static int StripBeyond(const k_portal_t *portal, k_vec2_t normal, double from_floor,
+                       double low)
 {
     static const double slants[] = { 0.0, 0.70710678, -0.70710678 };
     int s, d, a;
 
-    for (s = 0; s <= 4; ++s)
+    for (a = 0; a < 3; ++a)
     {
-        double t = s * 0.25;
+        double c = a == 0 ? 1.0 : 0.70710678, n = slants[a];
+        k_vec2_t way = { normal.x * c - normal.y * n, normal.x * n + normal.y * c };
 
-        for (a = 0; a < 3; ++a)
+        for (s = a == 0 ? 1 : 0; s <= (a == 0 ? 3 : 4); ++s)
         {
-            double c = a == 0 ? 1.0 : 0.70710678, n = slants[a];
-            k_vec2_t way = { normal.x * c - normal.y * n, normal.x * n + normal.y * c };
+            double t = s * 0.25;
 
             for (d = 1; d <= 4; ++d)
             {
@@ -965,13 +986,13 @@ static boolean StripBeyond(const k_portal_t *portal, k_vec2_t normal, double fro
 
                 if (floor > low + MAX_STEP + 0.01 && floor <= from_floor + MAX_STEP + 0.01)
                 {
-                    return true;
+                    return a == 0 ? STRIP_STRAIGHT : STRIP_SLANTED;
                 }
             }
         }
     }
 
-    return false;
+    return STRIP_NONE;
 }
 
 // Tries the jumps off every edge the floor drops more than 24 across (the
@@ -1003,7 +1024,7 @@ static int SearchEdges(const k_vec2_t *min, const k_vec2_t *max)
             double from_floor = CellFloor(from);
             k_vec2_t normal = { -along.y / length, along.x / length };
             const k_vec2_t *inside = &map->cells[to].centroid;
-            boolean strip;
+            int strip = STRIP_NONE;
             int samples;
 
             if (from_floor <= CellFloor(to))
@@ -1018,9 +1039,8 @@ static int SearchEdges(const k_vec2_t *min, const k_vec2_t *max)
                 normal.y = -normal.y;
             }
 
-            strip = from_floor - CellFloor(to) <= MAX_STEP;
-
-            if (strip && !StripBeyond(portal, normal, from_floor, CellFloor(to)))
+            if (from_floor - CellFloor(to) <= MAX_STEP
+             && (strip = StripBeyond(portal, normal, from_floor, CellFloor(to))) == STRIP_NONE)
             {
                 continue;
             }

@@ -1004,6 +1004,16 @@ extern void A_CyberAttack();
 // not come; the bot jumped the gap onto its ledge, was clawed for 14 and
 // killed it point blank - "cannot come, but we need the path cleared").
 // Not one in a pit or on a ledge the route only passes by: another area.
+// Nor one that could walk to no point of the way there, nor to the player
+// (WayClear without its blows, at the points and every WALK_STEP between),
+// whose killing would take more than ON_WAY_FIREPOWER of the firepower in
+// hand (InHand): run past, it cannot follow, and its blows over its lines
+// are not waited for (FoughtAsAny) - the user, MADDOOM E3M4: a baron on a
+// square of floor kept in by lines that block monsters, four green torches
+// at its corners - "we can just run past him, saving a lot of ammo... fight
+// him if we have plenty of ammo, but wasting last shells on it is not
+// optimal"; the way round the square passes within its reach. Comfy, it is
+// fought as any all the same.
 #define BLOW_RANGE 60.0
 #define REACH_TICS 17
 #define REACH_PIECE 128.0
@@ -1016,6 +1026,9 @@ extern void A_CyberAttack();
 #define MAX_STRUCK 8
 #define ON_WAY_REACH 1024.0
 #define MAX_WAY_AREAS 64
+#define MAX_WAY_POINTS 64
+#define WALK_STEP 64.0
+#define ON_WAY_FIREPOWER 0.2
 
 // Barrels (MT_BARREL, 20 health): dead, one blows up 12 to 15 tics later
 // (S_BEXP to A_Explode), hurting whatever can see it for BLAST less the
@@ -1213,6 +1226,16 @@ extern void A_CyberAttack();
 // below this time inside the area held).
 #define HOLD_FIRE 3
 
+// And while holding, one in sight, awake, that cannot come, is fought from
+// the spot (FoughtAsAny: HeldAt) if killing it would take no more than
+// HOLD_FIREPOWER of the firepower in hand (the user, MADDOOM E3M4: the bot
+// held short of a room by the plasma rifle's cage, the cacodemon inside
+// shooting through the bars - left alone as one that cannot come, its balls
+// sidestepped four times, the fifth hit for 25, every way judged worse).
+// Not begun only in sight of such - tried first: the bot went into the
+// start's room instead, three awake inside, dead in 10 s.
+#define HOLD_FIREPOWER 0.3
+
 // Ducking (the user: some threats are answered by getting
 // out of sight, not by dodging): an arch-vile winding up its flame (it
 // lands as the vile enters A_VileAttack, 66 tics after the attack starts,
@@ -1361,6 +1384,19 @@ extern void A_CyberAttack();
 #define DANGER_REACH 1024.0
 #define DANGER_FULL 512.0
 #define ASLEEP_AWAY 0.5
+
+// And what killing them would take of the firepower in hand: of each tough
+// one (above WEAK_HEALTH), its health over what the guns held could do to it
+// with the rounds there are (InHand), weighed as its danger is; one nothing
+// held kills in time (none in hand), FIREPOWER_ALL - all of it and more. The
+// user (MADDOOM E3M4, from a pistol start): a baron standing on the blue
+// armour was fought with the shotgun for the armour, the shells went, and
+// the bot was helpless against the monsters after - "not based purely on
+// weapons, but what firepower is going to be left after the fight". What an
+// item adds to it is measured against a monster GAIN_RADIUS wide (an imp,
+// a zombieman), KEEP_AWAY off (K_Combat_FirepowerGain).
+#define FIREPOWER_ALL 10.0
+#define GAIN_RADIUS 20.0
 #define PLAYER_HEIGHT 56.0
 
 // How far a fight keeps a kind off (keep; KEEP_AWAY for those with none):
@@ -1810,6 +1846,9 @@ typedef struct
 
 static reachmemo_t reach_memo[MAX_REACH_MEMO];
 
+// And whether they could walk to some point of the route (UpdateOnWay).
+static reachmemo_t walk_memo[MAX_REACH_MEMO];
+
 // Monsters whose blows hurt the player, and until when they can come at it
 // (STRUCK_TICS).
 typedef struct
@@ -1825,9 +1864,10 @@ static struck_t struck[MAX_STRUCK];
 static boolean comfy;
 static int out_shots;
 
-// The monsters in an area the route goes into (ON_WAY_REACH): this tic, by
-// place in the list, for the first on_way_count.
+// The monsters in an area the route goes into (ON_WAY_REACH), and those of
+// them run past: this tic, by place in the list, for the first on_way_count.
 static boolean *on_way;
+static boolean *run_past;
 static int on_way_capacity;
 static int on_way_count;
 
@@ -2913,10 +2953,11 @@ static void Track(k_vec2_t me, const k_monster_t *monster, boolean same)
 // (monsters do not step off ledges, P_TryMove). A door it can open counts
 // as open (P_UseSpecialLine: monsters work manual doors, not secret ones);
 // one that flies heeds no floors. In pieces of REACH_PIECE, for the lines
-// near each. Stopped short by a line that is no wall nor shut, so near the
-// player that its blows reach it over the line (BLOW_RANGE), one that has
-// blows comes at it after all.
-static boolean WayClear(const k_monster_t *monster, const mobj_t *mo, k_vec2_t me)
+// near each. With blows: stopped short by a line that is no wall nor shut,
+// so near the player that its blows reach it over the line (BLOW_RANGE),
+// one that has blows comes at it after all.
+static boolean WayClear(const k_monster_t *monster, const mobj_t *mo, k_vec2_t me,
+                        boolean blows)
 {
     const k_map_t *map = K_Map_Get();
     boolean flies = (mo->flags & MF_FLOAT) != 0;
@@ -2992,13 +3033,30 @@ static boolean WayClear(const k_monster_t *monster, const mobj_t *mo, k_vec2_t m
     }
 
     return stop > 1.0
-        || (!wall && mo->info->meleestate != S_NULL
+        || (blows && !wall && mo->info->meleestate != S_NULL
             && (1.0 - stop) * length + monster->radius < BLOW_RANGE);
+}
+
+// Whether the monster (by its place in this tic's list) has hurt the player
+// with its blow lately (STRUCK_TICS).
+static boolean Struck(int index)
+{
+    int k;
+
+    for (k = 0; k < MAX_STRUCK; ++k)
+    {
+        if (struck[k].mo == monster_mobjs[index] && leveltime < struck[k].until)
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // Whether the monster (by its place in this tic's list) could come at the
 // player: within CLOSE_REACH, its blow having hurt the player lately
-// (STRUCK_TICS), or the way clear, judged every REACH_TICS.
+// (Struck), or the way clear, judged every REACH_TICS.
 static boolean Reaches(int index)
 {
     const k_monster_t *monster = &monsters[index];
@@ -3007,17 +3065,9 @@ static boolean Reaches(int index)
     k_vec2_t me = { ToMap(player_mo->x), ToMap(player_mo->y) };
     int k, slot = 0;
 
-    if (monster->distance < CLOSE_REACH)
+    if (monster->distance < CLOSE_REACH || Struck(index))
     {
         return true;
-    }
-
-    for (k = 0; k < MAX_STRUCK; ++k)
-    {
-        if (struck[k].mo == mo && leveltime < struck[k].until)
-        {
-            return true;
-        }
     }
 
     for (k = 0; k < MAX_REACH_MEMO; ++k)
@@ -3041,8 +3091,61 @@ static boolean Reaches(int index)
 
     reach_memo[slot].mo = mo;
     reach_memo[slot].tic = leveltime;
-    reach_memo[slot].reaches = WayClear(monster, mo, me);
+    reach_memo[slot].reaches = WayClear(monster, mo, me, true);
     return reach_memo[slot].reaches;
+}
+
+// Whether the monster (by its place in this tic's list) could walk to some
+// point of the way (WayClear, its blows aside) - the points, and every
+// WALK_STEP between them; judged every REACH_TICS.
+static boolean WalksTo(int index, const k_vec2_t *way, int num_way)
+{
+    const k_monster_t *monster = &monsters[index];
+    const mobj_t *mo = monster_mobjs[index];
+    int k, slot = 0, s, steps;
+    boolean walks = false;
+
+    for (k = 0; k < MAX_REACH_MEMO; ++k)
+    {
+        if (walk_memo[k].mo == mo)
+        {
+            if (walk_memo[k].tic <= leveltime && leveltime - walk_memo[k].tic < REACH_TICS)
+            {
+                return walk_memo[k].reaches;
+            }
+
+            slot = k;
+            break;
+        }
+
+        if (walk_memo[k].tic < walk_memo[slot].tic)
+        {
+            slot = k;
+        }
+    }
+
+    for (k = 0; k < num_way && !walks; ++k)
+    {
+        steps = k + 1 < num_way ? (int) (Distance(way[k], way[k + 1]) / WALK_STEP) + 1 : 1;
+
+        for (s = 0; s < steps && !walks; ++s)
+        {
+            k_vec2_t at = way[k];
+
+            if (s > 0)
+            {
+                at.x += (way[k + 1].x - way[k].x) * s / steps;
+                at.y += (way[k + 1].y - way[k].y) * s / steps;
+            }
+
+            walks = WayClear(monster, mo, at, false);
+        }
+    }
+
+    walk_memo[slot].mo = mo;
+    walk_memo[slot].tic = leveltime;
+    walk_memo[slot].reaches = walks;
+    return walks;
 }
 
 // Monsters that only bite, or charge: no threat from behind bars.
@@ -3051,22 +3154,31 @@ static boolean BitesOnly(int type)
     return type == MT_SERGEANT || type == MT_SHADOWS || type == MT_SKULL;
 }
 
+static double InHand(const player_t *player, const k_monster_t *monster);
+
 // Each tic: the monsters in an area the route goes into, from the player's
 // route cell on, within ON_WAY_REACH along it (leg i runs from point i in
-// route cell leg_cells[i]).
+// route cell leg_cells[i]) - but one that could walk to no point of the way
+// there, the player's own neither (WalksTo), whose killing would take more
+// than ON_WAY_FIREPOWER of the firepower in hand: it is run past.
 static void UpdateOnWay(k_vec2_t me)
 {
+    const player_t *player = &players[consoleplayer];
     const k_navstatus_t *nav = K_Nav_GetStatus();
     const k_path_t *path = K_Nav_GetPath();
     int areas[MAX_WAY_AREAS];
-    int num_areas = 0, crossed, last, area, i, k, r;
+    k_vec2_t way[MAX_WAY_POINTS];
+    int num_areas = 0, num_way = 1, crossed, last, area, i, k, r;
     double along = 0.0;
     k_vec2_t from = me;
+
+    way[0] = me;
 
     if (on_way_capacity < num_monsters)
     {
         on_way_capacity = monster_capacity;
         on_way = realloc(on_way, on_way_capacity * sizeof(*on_way));
+        run_past = realloc(run_past, on_way_capacity * sizeof(*run_past));
     }
 
     on_way_count = num_monsters;
@@ -3074,6 +3186,7 @@ static void UpdateOnWay(k_vec2_t me)
     for (i = 0; i < num_monsters; ++i)
     {
         on_way[i] = false;
+        run_past[i] = false;
     }
 
     if (path == NULL || nav->state != K_NAV_DRIVING || path->num_cells <= 0)
@@ -3088,6 +3201,11 @@ static void UpdateOnWay(k_vec2_t me)
         along += Distance(from, path->points[i]);
         from = path->points[i];
         last = i < path->num_points - 1 ? path->leg_cells[i] : path->num_cells - 1;
+
+        if (num_way < MAX_WAY_POINTS)
+        {
+            way[num_way++] = from;
+        }
 
         // The player's own route cell, however far the point.
         if (along > ON_WAY_REACH)
@@ -3119,14 +3237,37 @@ static void UpdateOnWay(k_vec2_t me)
 
     for (i = 0; i < num_monsters && num_areas > 0; ++i)
     {
-        area = K_Area_Of(K_Map_CellAt(monsters[i].at.x, monsters[i].at.y));
+        const k_monster_t *monster = &monsters[i];
+        double in_hand;
+
+        area = K_Area_Of(K_Map_CellAt(monster->at.x, monster->at.y));
 
         for (r = 0; r < num_areas && areas[r] != area; ++r)
         {
         }
 
         on_way[i] = area >= 0 && r < num_areas;
+
+        if (!on_way[i] || player->mo == NULL)
+        {
+            continue;
+        }
+
+        in_hand = InHand(player, monster);
+
+        if (in_hand <= 0.0 || monster->health > in_hand * ON_WAY_FIREPOWER)
+        {
+            on_way[i] = WalksTo(i, way, num_way);
+            run_past[i] = !on_way[i];
+        }
     }
+}
+
+// Whether the monster (by its place in this tic's list) is run past
+// (UpdateOnWay).
+static boolean RunPast(int index)
+{
+    return index < on_way_count && run_past[index];
 }
 
 // Whether the monster (by its place in this tic's list) stands where the
@@ -3155,13 +3296,35 @@ static void UpdateComfy(const player_t *player)
     }
 }
 
+// What killing the monster (by its place in this tic's list) would take of
+// the firepower in hand (InHand): 0.5 for half; FIREPOWER_ALL if nothing
+// held kills it in time.
+static double FirepowerShare(int index)
+{
+    double in_hand = InHand(&players[consoleplayer], &monsters[index]);
+
+    return in_hand > 0.0 ? SDL_min(monsters[index].health / in_hand, FIREPOWER_ALL)
+                         : FIREPOWER_ALL;
+}
+
+// Whether the monster is fought from a hold's spot (HOLD_FIREPOWER): in
+// sight, awake, killed with no more than that share of the firepower.
+static boolean HeldAt(int index)
+{
+    return holding && monsters[index].visible && monsters[index].awake
+        && !monsters[index].infighting && FirepowerShare(index) <= HOLD_FIREPOWER;
+}
+
 // Whether the target must be fought as any: a gunman, or one that can come
 // at the player, or comfy, or one fought from afar (FoughtFar), or one where
-// the route goes on to (OnWay).
+// the route goes on to (OnWay), or one in sight of a hold's spot (HeldAt).
+// One run past (RunPast) only once its blow has hurt the player (Struck):
+// its blows reach over its lines, but the player walking on is gone before
+// they land (a baron's, an imp's, a demon's wound up for 16 tics).
 static boolean FoughtAsAny(int index)
 {
     return monsters[index].hitscan || comfy || FoughtFar(monsters[index].type) || OnWay(index)
-        || Reaches(index);
+        || (RunPast(index) ? Struck(index) : Reaches(index)) || HeldAt(index);
 }
 
 // Whether a monster (by its place in this tic's list) is left alone as a
@@ -4042,15 +4205,31 @@ static void ChooseTarget(const player_t *player)
     {
         if (monster_mobjs[best] != lost_mo || leveltime - lost_tic > REGAIN_TICS)
         {
+            boolean only = !Reaches(best) && !monsters[best].hitscan && !comfy
+                        && !FoughtFar(monsters[best].type);
+            char why[96] = "";
+
+            if (!FoughtAsAny(best) && RunPast(best))
+            {
+                M_snprintf(why, sizeof(why), ", cannot come at the player nor the way on - run "
+                           "past (firepower %.0f%%)", FirepowerShare(best) * 100.0);
+            }
+            else if (!FoughtAsAny(best))
+            {
+                M_StringCopy(why, ", cannot come at the player", sizeof(why));
+            }
+            else if (only)
+            {
+                M_snprintf(why, sizeof(why), ", cannot come at the player, but %s (firepower %.0f%%)",
+                           OnWay(best) ? "stands where the way goes on" : "in sight of the hold",
+                           FirepowerShare(best) * 100.0);
+            }
+
             K_Log(K_LOG_COMBAT, K_LOG_INFO, "target: the %s at (%.0f,%.0f), %.0f units%s%s",
                   monsters[best].name, monsters[best].at.x, monsters[best].at.y,
                   monsters[best].distance,
                   monsters[best].infighting ? ", fighting another, but in the way"
-                  : monsters[best].awake ? "" : ", asleep",
-                  !FoughtAsAny(best) ? ", cannot come at the player"
-                  : OnWay(best) && !Reaches(best) && !monsters[best].hitscan && !comfy
-                    && !FoughtFar(monsters[best].type)
-                  ? ", cannot come at the player, but stands where the way goes on" : "");
+                  : monsters[best].awake ? "" : ", asleep", why);
             progress_tic = leveltime;
             misses = 0;
             out_shots = 0;
@@ -7309,7 +7488,7 @@ static int BlowFrom(const player_t *player)
         if (monster->awake && monster->visible && !monster->shootable && !monster->infighting
          && monster->distance < reach && monster_mobjs[i]->info->meleestate != S_NULL
          && (best < 0 || monster->distance < monsters[best].distance)
-         && WayClear(monster, monster_mobjs[i], me))
+         && WayClear(monster, monster_mobjs[i], me, true))
         {
             best = i;
         }
@@ -9038,6 +9217,7 @@ void K_Combat_Reset(void)
     nowhere_until = 0;
     hurt_tic = -BLOW_HOLD - 1;
     memset(reach_memo, 0, sizeof(reach_memo));
+    memset(walk_memo, 0, sizeof(walk_memo));
     memset(struck, 0, sizeof(struck));
     comfy = false;
     out_shots = 0;
@@ -9789,13 +9969,19 @@ void K_Combat_Fire(int tic, k_command_t *command)
     Pressed(player, weapon, target_mo, at, tic);
 }
 
-double K_Combat_Danger(double x, double y, double floor, double *boss)
+double K_Combat_Danger(double x, double y, double floor, double *boss, double *firepower)
 {
+    const player_t *player = &players[consoleplayer];
     k_vec2_t at = { x, y };
     double danger = 0.0;
     int i;
 
     *boss = 0.0;
+
+    if (firepower != NULL)
+    {
+        *firepower = 0.0;
+    }
 
     for (i = 0; i < num_monsters; ++i)
     {
@@ -9803,7 +9989,7 @@ double K_Combat_Danger(double x, double y, double floor, double *boss)
         double cost = K_Combat_MonsterCost(i);
         double distance = Distance(monster->at, at);
         boolean left = LeftAlone(i);
-        double share;
+        double share, in_hand;
 
         if (cost <= 0.0 || distance > DANGER_REACH
          || (!(left && monster->awake && distance <= HOPELESS_NEAR)
@@ -9828,9 +10014,70 @@ double K_Combat_Danger(double x, double y, double floor, double *boss)
         {
             *boss += cost * share;
         }
+
+        if (firepower != NULL && SpawnHealth(monster->type) > WEAK_HEALTH && player->mo != NULL)
+        {
+            in_hand = InHand(player, monster);
+            *firepower += share * (in_hand > 0.0 ? SDL_min(monster->health / in_hand, FIREPOWER_ALL)
+                                                 : FIREPOWER_ALL);
+        }
     }
 
     return danger;
+}
+
+// What the rounds of each ammo type could do from the guns held, the weapon
+// given too (NUMWEAPONS for none): by the best of them, from KEEP_AWAY off a
+// monster GAIN_RADIUS wide (K_Combat_FirepowerGain).
+static double RoundsInHand(const player_t *player, const int *ammo, int given)
+{
+    double best[NUMAMMO] = { 0.0 }, can = 0.0;
+    int i, a;
+
+    for (i = 0; i < arrlen(weapons); ++i)
+    {
+        const weapon_t *weapon = &weapons[i];
+        ammotype_t type = weaponinfo[weapon->weapon].ammo;
+
+        if (type != am_noammo && weapon->reach <= 0.0
+         && (player->weaponowned[weapon->weapon] || (int) weapon->weapon == given))
+        {
+            best[type] = SDL_max(best[type], weapon->damage / weapon->shot
+                                             * (weapon->flies ? FLIES_HIT
+                                                : HitShare(weapon, KEEP_AWAY, GAIN_RADIUS)));
+        }
+    }
+
+    for (a = 0; a < NUMAMMO; ++a)
+    {
+        can += ammo[a] * best[a];
+    }
+
+    return can;
+}
+
+double K_Combat_FirepowerGain(const int *rounds, int weapon)
+{
+    const player_t *player = &players[consoleplayer];
+    int now[NUMAMMO], after[NUMAMMO];
+    double before, gained;
+    int a;
+
+    for (a = 0; a < NUMAMMO; ++a)
+    {
+        now[a] = player->ammo[a];
+        after[a] = player->ammo[a] + rounds[a];
+    }
+
+    before = RoundsInHand(player, now, NUMWEAPONS);
+    gained = RoundsInHand(player, after, weapon) - before;
+
+    if (gained <= 0.0)
+    {
+        return 0.0;
+    }
+
+    return before > 0.0 ? SDL_min(gained / before, FIREPOWER_ALL) : FIREPOWER_ALL;
 }
 
 int K_Combat_MonstersWithin(double reach)

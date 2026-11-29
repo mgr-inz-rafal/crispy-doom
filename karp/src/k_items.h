@@ -55,6 +55,12 @@ typedef struct
                             // better than the pistol is. The guards,
                             // reachable and spot looked at about once a
                             // second while it is worth anything
+    double firepower;       // what killing its tough guards would take of the
+                            // firepower in hand (0.5: half), beyond those
+                            // fought where the player is anyway, less what
+                            // the item adds to it (ammo, a weapon)
+    int costly;             // that is too much for now (k_items.c:
+                            // GUARD_FIREPOWER): left, reach 0
     double reach;           // how far out of its way the player may go for
                             // it and those beside it now, the danger taken
                             // off, in map units of detour (0: none, or out

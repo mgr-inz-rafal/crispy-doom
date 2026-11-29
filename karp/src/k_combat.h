@@ -124,8 +124,18 @@ void K_Combat_LogSummary(void);
 // the spot or not. Only the monsters at the spot, not those on the way to
 // it (the user: those are met and fought anyway, and move about). boss gets
 // the share of it from Cyberdemons and spider masterminds, whom no fight
-// soon ends, and from hopeless monsters, never fought.
-double K_Combat_Danger(double x, double y, double floor, double *boss);
+// soon ends, and from hopeless monsters, never fought. firepower, if not
+// NULL, gets what killing the tough ones would take of the firepower in
+// hand, weighed alike: 0.5 for half of it (k_combat.c: FIREPOWER_ALL).
+double K_Combat_Danger(double x, double y, double floor, double *boss, double *firepower);
+
+// What picking up rounds more of each ammo (ammotype_t; NUMAMMO of them,
+// within what the player carries) and the weapon (weapontype_t; NUMWEAPONS
+// for none) would add to the firepower in hand, as a share of it: 0.5 for
+// half as much again, as K_Combat_Danger's firepower measures it - a
+// round's damage from the best gun held that fires it, from KEEP_AWAY off
+// (k_combat.c); FIREPOWER_ALL when there is none in hand now.
+double K_Combat_FirepowerGain(const int *rounds, int weapon);
 
 // How many monsters the player can see within reach of it.
 int K_Combat_MonstersWithin(double reach);

@@ -5003,7 +5003,12 @@ static boolean ConsiderItems(goal_t *goal)
     GoalName(item_goal, name, sizeof(name));
     chosen = K_Items_Get(best);
 
-    if (chosen->danger >= 0.5)
+    if (chosen->danger >= 0.5 && chosen->firepower >= 0.05)
+    {
+        M_snprintf(guarded, sizeof(guarded), ", guarded: %.0f health at risk, %.0f%% of the "
+                   "firepower", chosen->danger, chosen->firepower * 100.0);
+    }
+    else if (chosen->danger >= 0.5)
     {
         M_snprintf(guarded, sizeof(guarded), ", guarded: %.0f health at risk", chosen->danger);
     }
@@ -7026,6 +7031,11 @@ void K_Brain_Tick(void)
         if (!item->reachable)
         {
             K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s dropped - no spot touches it now", name);
+        }
+        else if (item->costly)
+        {
+            K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s dropped - its guards would take %.0f%% of the "
+                  "firepower in hand; left for now", name, item->firepower * 100.0);
         }
         else
         {
