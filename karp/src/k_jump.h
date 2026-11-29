@@ -42,15 +42,19 @@ typedef struct
     int door;               // a door it was found with open that was closed,
                             // -1 if none
     double margin;          // the share of the thrust it must still land with
+    double thrust;          // the share of full thrust it is run with: 1, or
+                            // less for a step at a walk, up crates narrower
+                            // than the player (nav walks it no faster)
 } k_jump_t;
 
 // Called by the graph build, once the line grid and the portals are there,
 // and the specials: looks for jumps off every edge the floor drops more than
 // 24 from, across whatever lies beyond - and off those it drops less from to
 // a strip narrower than the player, a floor a step up beyond it (E2M7's
-// crates, stepped across with the box on both). A jump is kept only if it
-// works with a margin: with 85% of the thrust, and from starts 6 units to
-// either side.
+// crates, stepped across with the box on both; where no run makes it, a
+// walk, the box gaining one crate at a time: MADDOOM E3M4's). A jump is kept
+// only if it works with a margin: with 85% of the thrust, and from starts 6
+// units to either side.
 // Where no run-up of up to 128 units gives one, a long one of up to 320,
 // down and up steps too, is tried, kept with 90% of the thrust.
 // Then again around each sector a line moves, as if it were where the line

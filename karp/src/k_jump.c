@@ -10,7 +10,9 @@
 //	Takeoff edges are the portals the floor drops more than 24 across, and
 //	those it drops less across to a strip narrower than the player, beyond
 //	which a floor rises that it could not climb to from the strip but can
-//	step to from the edge (StripBeyond).
+//	step to from the edge (StripBeyond) - there, where no run works, a walk
+//	too (STEP_THRUST): crates narrower than the player, climbed one at a
+//	time.
 //	From points along each, rays go out straight and to either side; each
 //	gets as long a run-up as the takeoff floor allows behind the edge (or,
 //	where that makes no jump, a longer one down steps), and
@@ -89,6 +91,16 @@ static const double ray_angles[] = { 0.0, 25.0, -25.0, 45.0, -45.0 };
 #define MARGIN_THRUST 0.85
 #define MARGIN_LONG 0.90
 #define MARGIN_SIDE 6.0
+
+// Off a strip's edge (StripBeyond) where no run works, a walk: STEP_THRUST of
+// the thrust, about 3 units a tic, from a short run-up. Crates narrower than
+// the player, a step apart, are climbed one at a time, the box over the next
+// before it leaves the last; at a run, a tic's move takes the box over two
+// at once, a step of two, and the engine stops it (the user, MADDOOM E3M4,
+// 2026-11-29: the chaingun on a crate 64 high, up crates 16, 32 and 48 high,
+// the 48 a block 16 square in the middle of the 32, 32 square - "narrow
+// stairs are not that uncommon"). Nav walks it no faster (k_nav.c).
+#define STEP_THRUST 0.2
 
 // A run gives up after this many tics (about 1100 units at full speed).
 #define MAX_TICS 70
@@ -709,8 +721,10 @@ static boolean Lands(const run_t *run, int sector)
 // once more: an opening a little wider than the player is only taken near
 // its middle, which samples along an edge can miss (Doom II MAP14: the
 // window to the red key, 64 wide, whose edge is two portals sampled 16 off
-// its middle). Returns whether there is a jump from there, kept or not.
-static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean recentred)
+// its middle). With `thrust` of the full thrust: 1, or STEP_THRUST for a
+// walk. Returns whether there is a jump from there, kept or not.
+static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean recentred,
+                        double thrust)
 {
     k_vec2_t side = { -dir.y, dir.x };
     double from_floor, ceilingz;
@@ -718,7 +732,7 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
     int from_cell, to_cell, i, k, fails = 0, failed_side = 0;
     k_jump_t *jump;
 
-    Run(start, dir, THRUST, &run);
+    Run(start, dir, THRUST * thrust, &run);
 
     // Searching as if a sector had moved, only the jumps that go over it.
     if (run.result != RUN_LANDED || (as_if >= 0 && !run.as_if_used))
@@ -739,7 +753,7 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
         return false;
     }
 
-    Run(start, dir, THRUST * margin, &check);
+    Run(start, dir, THRUST * thrust * margin, &check);
 
     if (!Lands(&check, run.land_sector))
     {
@@ -751,7 +765,7 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
         k_vec2_t shifted = { start.x + side.x * k * MARGIN_SIDE,
                              start.y + side.y * k * MARGIN_SIDE };
 
-        Run(shifted, dir, THRUST, &check);
+        Run(shifted, dir, THRUST * thrust, &check);
 
         if (!Lands(&check, run.land_sector))
         {
@@ -767,7 +781,7 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
             k_vec2_t moved = { start.x - side.x * failed_side * MARGIN_SIDE,
                                start.y - side.y * failed_side * MARGIN_SIDE };
 
-            return TryStart(moved, dir, margin, true);
+            return TryStart(moved, dir, margin, true, thrust);
         }
 
         return false;
@@ -818,6 +832,7 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
     jump->as_if_ceiling = as_if_ceiling;
     jump->door = run.door;
     jump->margin = margin;
+    jump->thrust = thrust;
     return true;
 }
 
@@ -876,16 +891,24 @@ static double RunUp(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
 // drops from: with the longest run-up there is room for, and with a short
 // one, which a gap that needs little speed takes without first backing up
 // (Doom II MAP08: pillars that sink once stepped on). If neither makes it,
-// with a long run-up over steps, if that is longer.
-static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_sector)
+// off a strip's edge, a walk from the short one (STEP_THRUST); then with a
+// long run-up over steps, if that is longer.
+static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_sector,
+                    boolean strip)
 {
     double back = RunUp(at, dir, from_floor, from_sector, RUNUP_MAX, false);
     double far;
-    boolean found = TryStart(Back(at, dir, back), dir, MARGIN_THRUST, false);
+    boolean found = TryStart(Back(at, dir, back), dir, MARGIN_THRUST, false, 1.0);
 
     if (back > RUNUP_SHORT)
     {
-        found = TryStart(Back(at, dir, RUNUP_SHORT), dir, MARGIN_THRUST, false) || found;
+        found = TryStart(Back(at, dir, RUNUP_SHORT), dir, MARGIN_THRUST, false, 1.0) || found;
+    }
+
+    if (!found && strip)
+    {
+        found = TryStart(Back(at, dir, SDL_min(back, RUNUP_SHORT)), dir, MARGIN_THRUST, false,
+                         STEP_THRUST);
     }
 
     if (found)
@@ -897,7 +920,7 @@ static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
 
     if (far > back)
     {
-        TryStart(Back(at, dir, far), dir, MARGIN_LONG, false);
+        TryStart(Back(at, dir, far), dir, MARGIN_LONG, false, 1.0);
     }
 }
 
@@ -913,26 +936,37 @@ static boolean InBox(k_vec2_t p, const k_vec2_t *min, const k_vec2_t *max)
 // than the player between two floors a step apart, which the engine steps
 // across, the box on both (the user, E2M7: the box of shells on a crate
 // up small crates 16 apart, the room's floor 8 wide between the first two).
+// Looked for straight out and 45 degrees to either side, from along the
+// edge and its ends: crates set at an angle meet corner to corner (MADDOOM
+// E3M4: the shotgun's, the first two 14 apart across their corners, straight
+// out from either one's sides nothing).
 static boolean StripBeyond(const k_portal_t *portal, k_vec2_t normal, double from_floor,
                            double low)
 {
-    int s, d;
+    static const double slants[] = { 0.0, 0.70710678, -0.70710678 };
+    int s, d, a;
 
-    for (s = 1; s <= 3; ++s)
+    for (s = 0; s <= 4; ++s)
     {
         double t = s * 0.25;
 
-        for (d = 1; d <= 4; ++d)
+        for (a = 0; a < 3; ++a)
         {
-            double beyond = d * PLAYER_RADIUS * 0.5;
-            double floor = Floor(SectorAt(portal->a.x + (portal->b.x - portal->a.x) * t
-                                              + normal.x * beyond,
-                                          portal->a.y + (portal->b.y - portal->a.y) * t
-                                              + normal.y * beyond));
+            double c = a == 0 ? 1.0 : 0.70710678, n = slants[a];
+            k_vec2_t way = { normal.x * c - normal.y * n, normal.x * n + normal.y * c };
 
-            if (floor > low + MAX_STEP + 0.01 && floor <= from_floor + MAX_STEP + 0.01)
+            for (d = 1; d <= 4; ++d)
             {
-                return true;
+                double beyond = d * PLAYER_RADIUS * 0.5;
+                double floor = Floor(SectorAt(portal->a.x + (portal->b.x - portal->a.x) * t
+                                                  + way.x * beyond,
+                                              portal->a.y + (portal->b.y - portal->a.y) * t
+                                                  + way.y * beyond));
+
+                if (floor > low + MAX_STEP + 0.01 && floor <= from_floor + MAX_STEP + 0.01)
+                {
+                    return true;
+                }
             }
         }
     }
@@ -969,6 +1003,7 @@ static int SearchEdges(const k_vec2_t *min, const k_vec2_t *max)
             double from_floor = CellFloor(from);
             k_vec2_t normal = { -along.y / length, along.x / length };
             const k_vec2_t *inside = &map->cells[to].centroid;
+            boolean strip;
             int samples;
 
             if (from_floor <= CellFloor(to))
@@ -983,8 +1018,9 @@ static int SearchEdges(const k_vec2_t *min, const k_vec2_t *max)
                 normal.y = -normal.y;
             }
 
-            if (from_floor - CellFloor(to) <= MAX_STEP
-             && !StripBeyond(portal, normal, from_floor, CellFloor(to)))
+            strip = from_floor - CellFloor(to) <= MAX_STEP;
+
+            if (strip && !StripBeyond(portal, normal, from_floor, CellFloor(to)))
             {
                 continue;
             }
@@ -1003,7 +1039,7 @@ static int SearchEdges(const k_vec2_t *min, const k_vec2_t *max)
                     k_vec2_t dir = { normal.x * cos(angle) - normal.y * sin(angle),
                                      normal.x * sin(angle) + normal.y * cos(angle) };
 
-                    TryJump(at, dir, from_floor, CellSector(from));
+                    TryJump(at, dir, from_floor, CellSector(from), strip);
                 }
             }
         }
@@ -1035,7 +1071,8 @@ static void LogJump(int index)
     K_Log(K_LOG_MAP, K_LOG_INFO, "jump from (%.0f,%.0f) cell %d to (%.0f,%.0f) cell %d: "
           "%.0f units off the edge at %.1f units a tic%s%s", jump->start.x, jump->start.y,
           jump->from_cell, jump->land.x, jump->land.y, jump->to_cell, jump->flight,
-          jump->speed, jump->margin > MARGIN_THRUST ? " after a long run-up" : "", as_if_text);
+          jump->speed, jump->margin > MARGIN_THRUST ? " after a long run-up"
+                       : jump->thrust < 1.0 ? ", a step at a walk" : "", as_if_text);
 }
 
 // The box round a sector's lines, grown by AS_IF_REACH; false if it has none.
@@ -1233,12 +1270,12 @@ int K_Jump_Possible(int jump)
     }
 
     judged[jump] = leveltime + 1;
-    Run(j->start, j->dir, THRUST, &run);
+    Run(j->start, j->dir, THRUST * j->thrust, &run);
     possible[jump] = Lands(&run, j->land_sector) && run.shut_door < 0;
 
     if (possible[jump])
     {
-        Run(j->start, j->dir, THRUST * j->margin, &run);
+        Run(j->start, j->dir, THRUST * j->thrust * j->margin, &run);
         possible[jump] = Lands(&run, j->land_sector) && run.shut_door < 0;
     }
 

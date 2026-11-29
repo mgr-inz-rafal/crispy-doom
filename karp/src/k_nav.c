@@ -968,6 +968,30 @@ static boolean StopsForJump(int k)
             || !K_Graph_FloorSinking(map->subsectors[map->cells[cell].subsector].sector));
 }
 
+// The jump the leg from waypoint k runs, or NULL.
+static const k_jump_t *LegJump(int k)
+{
+    int jump;
+
+    if (k < 0 || k >= path.num_points - 1 || path.legs[k] != K_LEG_JUMP || path.leg_cells[k] < 1)
+    {
+        return NULL;
+    }
+
+    jump = K_Graph_Get()->portals[path.portals[path.leg_cells[k] - 1]].jump;
+    return jump >= 0 ? K_Jump_Get(jump) : NULL;
+}
+
+// The speed a jump is run at: full, or a walk's for a step up crates
+// narrower than the player (k_jump.h: thrust) - at a run the box goes over
+// two at once, a step too high.
+static double JumpSpeed(int k)
+{
+    const k_jump_t *jump = LegJump(k);
+
+    return tuning.max_speed * (jump != NULL ? SDL_min(jump->thrust, 1.0) : 1.0);
+}
+
 // The speed to take a waypoint at, from how sharply the route turns there,
 // out of the top speed there (careful near an edge). 0 in front of a door
 // or lift; full speed into a teleporter, which stops the player anyway,
@@ -991,6 +1015,12 @@ static double CornerSpeed(int k)
     if (StopsForJump(k))
     {
         return 0.0;
+    }
+
+    // A step at a walk: come up to it no faster.
+    if (path.legs[k] == K_LEG_JUMP)
+    {
+        top = SDL_min(top, JumpSpeed(k));
     }
 
     crossing = path.leg_cells[k] != r ? CrossingOut(r) : K_CROSS_OPEN;
@@ -1774,9 +1804,10 @@ static boolean PassSpare(const body_t *body, int target, k_vec2_t *pass)
     return false;
 }
 
-// Running a jump: straight along its line at full speed, eased back onto
-// the line when off it. The run was checked clear, so nothing is steered
-// round; in the air the command does nothing anyway.
+// Running a jump: straight along its line at full speed - a step up crates
+// at a walk (JumpSpeed) - eased back onto the line when off it. The run was
+// checked clear, so nothing is steered round; in the air the command does
+// nothing anyway.
 static void SteerJump(const body_t *body, int target, k_command_t *command)
 {
     k_vec2_t from = path.points[target - 1], to = path.points[target];
@@ -1784,9 +1815,9 @@ static void SteerJump(const body_t *body, int target, k_command_t *command)
     double ux = (to.x - from.x) / length, uy = (to.y - from.y) / length;
     double off = (body->y - from.y) * ux - (body->x - from.x) * uy;    // left of it
     double back = SDL_max(-JUMP_LINE_SPEED, SDL_min(off * JUMP_LINE_GAIN, JUMP_LINE_SPEED));
+    double speed = JumpSpeed(target - 1);
 
-    Steer(body, ux * tuning.max_speed + uy * back, uy * tuning.max_speed - ux * back,
-          NULL, true, NULL, command);
+    Steer(body, ux * speed + uy * back, uy * speed - ux * back, NULL, true, NULL, command);
 }
 
 // Where the player looks walking the route (LOOK_*): at the point
@@ -3224,7 +3255,8 @@ static boolean Replan(k_vec2_t at, const char *why)
 // cell turned the player back from the edge; flying over a later one, the
 // corner after the landing was cut, straight over the nukage). On the
 // ground more than a step below the floor it lands on, it is down in the
-// gap: it missed.
+// gap: it missed. A step at a walk starts lower than that, up crates one at
+// a time (k_jump.h: thrust): missed once below the floor it starts on.
 static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
 {
     int cell = pose->cell;
@@ -3234,9 +3266,12 @@ static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
 
     if ((r <= status.route_cell || !pose->onground) && OnJump(status.target))
     {
+        const k_jump_t *jump = LegJump(status.target - 1);
         double landing = CellFloor(path.cells[path.leg_cells[status.target - 1]]);
+        double low = jump != NULL && jump->thrust < 1.0 ? jump->from_floor - 1.0
+                                                       : landing - MAX_CLIMB;
 
-        if (pose->onground && pose->floor < landing - MAX_CLIMB)
+        if (pose->onground && pose->floor < low)
         {
             M_snprintf(why, sizeof(why), "missed the jump: down at (%.0f,%.0f), %.0f below",
                        at.x, at.y, landing - pose->floor);
