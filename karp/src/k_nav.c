@@ -239,14 +239,15 @@
 // along the route (RouteLook), turning to it by LOOK_GAIN of the way a tic,
 // at most LOOK_TURN degrees, and never more than LOOK_WINDOW off the
 // heading - the facing the controller steers by, which turns as the facing
-// itself did before (Steer). The way the player moves stays the heading's,
-// strictly (the user's choice, LOOK_SHARE 1): it only ever faces where
-// forward and strafe within their limits give the heading's thrust (View) -
-// at full speed, within 53 degrees of the way it runs - else at once the
+// itself did before (Steer). The way the player moves stays the heading's:
+// it only ever faces where forward and strafe within their limits give
+// LOOK_SHARE of the heading's thrust (View) - strictly all of it at 1, at
+// full speed within 53 degrees of the way it runs - else at once the
 // nearest facing that does, no more than LOOK_WINDOW off the heading. Within
 // LOOK_NEAR of that point the view is held. Near an edge (careful), on a
 // jump, under a crusher, at a door, lift or switch, and while combat aims,
-// the player faces as before.
+// the player faces as before. Begun strict (the user's first choice), 0.8
+// since the user watched it (2026-11-29).
 // Strict leaves the view less free than hoped: running, the controller
 // mostly drives forward and strafe both at their limits to keep on course,
 // a thrust only the heading's facing (or one 77 degrees off it) gives, so

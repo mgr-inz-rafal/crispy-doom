@@ -254,6 +254,19 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 #define SWEEP_NEAR 1024.0
 #define SWEEP_MOST (5 * 60 * TICRATE)
 
+// A rocket launcher, plasma rifle or BFG not held (k_items.h: power) whose
+// way ItemDetour cannot work out - it looks through one fix, its way there
+// open - is gone for all the same in the sweep, nothing else being gone
+// for: pushed through what blocks it (fixable), its fixes found one by one
+// as any goal's are, fixes for fixes too (the user's MADDOOM E3M4 run,
+// 2026-11-29: the plasma rifle behind a block that a switch in a nukage pit
+// lowers, the pit reached only down a lift - no way there worked out, never
+// wanted, the sweep included; "grabbing it would make the next levels
+// easier"). The nearest first. Not in hand after CHAIN_MOST: failed as any
+// goal (FAIL_TICS, then twice that...).
+#define CHAIN_MOST (120 * TICRATE)
+#define CHAIN_CHECK_TICS (5 * TICRATE)
+
 // Some items go first (GoesFirst): a weapon at a pistol start (k_items.h:
 // first; the user: a health bonus far off was gone for, a shotgun by the
 // route left, with only the pistol in hand), and health when CRITICAL. They
@@ -673,6 +686,9 @@ typedef struct
                                 // firing spot, combat fighting
     boolean fixable;            // GOAL_ITEM: gone for through a fix in its
                                 // way (FIX_WORK), pushed in front of it
+    boolean chained;            // GOAL_ITEM: gone for in the sweep, its way
+    int chained_since;          // not worked out, since chained_since
+                                // (CHAIN_MOST)
     boolean out_checked;        // the way back out of its spot looked at
                                 // (WayOut)
     boolean out_pushed;         // and a fix pushed for it first, of sector
@@ -821,6 +837,7 @@ static double fix_least[MAX_CANDIDATES];    // the least way through each
 static char outcome[K_LOG_LINE_LEN];    // how the list last emptied
 static char status[K_LOG_LINE_LEN * 2];
 static int item_check_tic;              // when to look for items next
+static int chain_check_tic;             // and for one in the sweep (CHAIN_MOST)
 static boolean was_critical;            // health was CRITICAL at the last look
 static int dashing = -1;                // the item fights are broken off for
 static boolean dash_held;               // its dash stopped for a monster close
@@ -5471,6 +5488,75 @@ static boolean ConsiderPlaces(goal_t *goal)
     return true;
 }
 
+// In the sweep, nothing else gone for: the nearest power weapon whose way
+// ItemDetour does not work out, gone for all the same (CHAIN_MOST). One
+// whose way it does is ConsiderItems' to weigh. Looked at every
+// CHAIN_CHECK_TICS: each look is a few route searches per weapon.
+static boolean ConsiderChained(goal_t *goal)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    const k_item_t *item;
+    goal_t *item_goal;
+    k_pose_t player;
+    k_vec2_t start, end;
+    double best_distance = 0.0, detour, way, damage;
+    boolean fixed;
+    char name[64];
+    int best = -1, i;
+
+    if (sweep_since <= 0 || depth != 1 || goal->type != GOAL_EXIT || !goal->planned
+     || leveltime < chain_check_tic || K_Combat_GetStatus()->battle
+     || nav->state != K_NAV_DRIVING || path == NULL || path->num_points < 1
+     || !K_Map_GetPlayer(&player))
+    {
+        return false;
+    }
+
+    chain_check_tic = leveltime + CHAIN_CHECK_TICS;
+    start.x = player.x;
+    start.y = player.y;
+    end = path->points[path->num_points - 1];
+
+    for (i = 0; i < K_Items_Count(); ++i)
+    {
+        double distance;
+
+        item = K_Items_Get(i);
+        distance = hypot(item->at.x - start.x, item->at.y - start.y);
+
+        if (!item->present || !item->power || item->reach <= 0.0 || item->by_exit
+         || item->under_crusher || IsFailed(GOAL_ITEM, i)
+         || (best >= 0 && distance >= best_distance)
+         || ItemSpotDetour(item, start, player.cell, end, nav->remaining, 0.0, true, &detour,
+                           &way, &damage, &fixed, NULL, NULL))
+        {
+            continue;
+        }
+
+        best = i;
+        best_distance = distance;
+    }
+
+    if (best < 0)
+    {
+        return false;
+    }
+
+    item = K_Items_Get(best);
+    item_goal = Push(GOAL_ITEM, best);
+    item_goal->fixable = true;
+    item_goal->chained = true;
+    item_goal->chained_since = leveltime;
+    item_goal->detour = 2.0 * best_distance;
+    GoalName(item_goal, name, sizeof(name));
+    K_Log(K_LOG_BRAIN, K_LOG_INFO, "added %s at (%.0f,%.0f) - %.0f units off, no way there "
+          "worked out from here: gone for all the same before leaving, what blocks it worked "
+          "out on the way (up to %d s)", name, item->at.x, item->at.y, best_distance,
+          CHAIN_MOST / TICRATE);
+    return true;
+}
+
 // Each tic: the secrets found, logged; the places in sight - one in turn,
 // and the one gone to (PLACE_SEEN_REACH); the time spent on places
 // (EXPLORE_MOST).
@@ -6693,6 +6779,7 @@ void K_Brain_Reset(void)
     outcome[0] = '\0';
     exit_wanted = K_AutoplayEnabled();
     item_check_tic = 0;
+    chain_check_tic = 0;
     was_critical = false;
     idling = false;
     dashing = -1;
@@ -6820,7 +6907,7 @@ void K_Brain_Tick(void)
 {
     goal_t *goal;
     const k_item_t *item;
-    int telefrag;
+    int telefrag, i;
 
     health_ring[leveltime % FALL_TICS] = (int) K_Map_PlayerHealth();
     TrackArrival();
@@ -6876,6 +6963,21 @@ void K_Brain_Tick(void)
 
         DoneGoal("picked it up");
         return;
+    }
+
+    // A power weapon gone for in the sweep, its way not worked out, not in
+    // hand after CHAIN_MOST: failed, with the fixes pushed for it.
+    for (i = 1; i < depth; ++i)
+    {
+        if (goals[i].chained && leveltime - goals[i].chained_since >= CHAIN_MOST)
+        {
+            char why[64];
+
+            M_snprintf(why, sizeof(why), "not in hand after %d s", CHAIN_MOST / TICRATE);
+            depth = i + 1;
+            FailGoal(why);
+            return;
+        }
     }
 
     // What their death moves is on its way (A_BossDeath runs as the last
@@ -6961,7 +7063,7 @@ void K_Brain_Tick(void)
 
     if (DoneIfOpen(goal) || ConsiderHeldUp(goal) || ConsiderChase() || ConsiderFallBack()
      || ConsiderWayBack(goal) || ConsiderTelefrag(goal) || ConsiderItems(goal)
-     || ConsiderPlaces(goal))
+     || ConsiderPlaces(goal) || ConsiderChained(goal))
     {
         return;
     }

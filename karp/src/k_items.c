@@ -101,6 +101,13 @@
 // the level and on into E1M3 with the pistol).
 #define FIRST_REACH 6000.0
 
+// So does a rocket launcher, plasma rifle or BFG not held (power), whatever
+// else is: a weapon that goes on to every level after, and makes them easier
+// (the user, MADDOOM E3M4, 2026-11-29: "attach a big value to the rifles we
+// don't yet possess"; worth weapon_worth too, a fight more for it than for
+// any other).
+#define POWER_REACH 6000.0
+
 // Ammo there is room for is worth having, however much the player has (the
 // user: the clips and shotguns of the zombiemen and shotgun guys just killed
 // were left lying; Doom II MAP31, the SS's clips were picked up only when run
@@ -274,18 +281,19 @@ static const int clip_ammo[NUMAMMO] = { 10, 4, 20, 1 };
 static const double ammo_worth[NUMAMMO] = { 0.15, 0.8, 0.2, 2.0 };
 
 // What having a weapon is worth, besides its ammo. The chainsaw as much as
-// the plasma rifle: it keeps demons, spectres, lost souls and a lone
+// the super shotgun: it keeps demons, spectres, lost souls and a lone
 // cacodemon or pain elemental in pain, and saves the ammo they would take
-// (the user: a detour worth taking).
+// (the user: a detour worth taking). The rocket launcher, plasma rifle and
+// BFG most (POWER_REACH).
 static const double weapon_worth[NUMWEAPONS] =
 {
     0.0,    // fist
     0.0,    // pistol
     40.0,   // shotgun
     40.0,   // chaingun
-    40.0,   // rocket launcher
-    60.0,   // plasma rifle
-    80.0,   // BFG
+    80.0,   // rocket launcher
+    100.0,  // plasma rifle
+    120.0,  // BFG
     60.0,   // chainsaw
     60.0,   // super shotgun
 };
@@ -949,6 +957,9 @@ void K_Items_Tick(void)
         item->first = item->worth > 0.0 && WeaponItem(entry->sprite, &weapon)
                    && weapon != wp_chainsaw && !player->weaponowned[weapon]
                    && (PistolOnly(player) || item->beats);
+        item->power = item->worth > 0.0 && WeaponItem(entry->sprite, &weapon)
+                   && (weapon == wp_missile || weapon == wp_plasma || weapon == wp_bfg)
+                   && !player->weaponowned[weapon];
         item->suit = entry->sprite == SPR_SUIT;
         item->invuln = entry->sprite == SPR_PINV;
         entry->most = REACH_MOST;
@@ -1085,6 +1096,11 @@ void K_Items_Tick(void)
         if (item->first && item->danger < ROOM_DANGER)
         {
             item->reach = SDL_max(item->reach, FIRST_REACH * (1.0 - item->danger / ROOM_DANGER));
+        }
+
+        if (item->power && item->danger < ROOM_DANGER)
+        {
+            item->reach = SDL_max(item->reach, POWER_REACH * (1.0 - item->danger / ROOM_DANGER));
         }
 
         if (explore && item->danger < ROOM_DANGER && Collected(player, entry))

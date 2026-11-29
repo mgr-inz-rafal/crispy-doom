@@ -77,7 +77,12 @@ typedef struct
                             // items, but for health when CRITICAL (E3M8:
                             // the plasma rifle passed for the rockets
                             // nearer, one at a time, all over the map)
-    int suit;               // a radiation suit: the brain also weighs it by
+    int power;              // a rocket launcher, plasma rifle or BFG not
+                            // held: a long way at least (k_items.c:
+                            // POWER_REACH), and in the sweep before the
+                            // exit gone for through any number of fixes
+                            // (k_brain.c: CHAIN_MOST)
+    int suit;             // a radiation suit: the brain also weighs it by
                             // the floors it would keep out on the way on
     int spare;              // a radiation suit left lying for now
                             // (K_Items_SuitPaced): worth nothing, and gone
