@@ -262,7 +262,7 @@
 #define LOOK_GAIN 0.3
 #define LOOK_TURN 6.0
 #define LOOK_WINDOW 60.0
-#define LOOK_SHARE 1.0
+#define LOOK_SHARE 0.8
 
 // Commands sent, by tic, for prediction.
 #define SENT_SIZE 16
