@@ -127,6 +127,10 @@ int K_Specials_LineShuts(int line, int sector);
 // fastCrushAndRaise, silentCrushAndRaise); fast tells which.
 int K_Specials_CrusherStart(int special, int *fast);
 
+// Any line that sets a crusher going: those walk-over lines, and switch 49
+// (S1 crushAndRaise).
+int K_Specials_Crusher(int special);
+
 // Where a mover line sends a sector it moves, worked out from the heights
 // now: the floor and ceiling once it gets there (a door open, a floor at its
 // destination, a step of stairs). False for a mover that does not stay

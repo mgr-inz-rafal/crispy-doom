@@ -756,6 +756,7 @@ typedef struct
     int count;              // times it failed this level
     int since;              // when it failed last
     int until;              // when it may go on the stack again
+    boolean no_way;         // a trigger with no way to its lines (SameLines)
     char text[K_LOG_LINE_LEN];
 } failed_t;
 
@@ -981,16 +982,78 @@ static failed_t *FailedEntry(goal_type_t type, int param)
     return NULL;
 }
 
-// Failed, and not yet due to be tried again - sooner while idling.
-static boolean IsFailed(goal_type_t type, int param)
+// Whether two sectors are moved by the same lines, and only by them: a tag
+// shared, and no door line of either's own (Doom II MAP14: the 18 pillars
+// of tag 26, all lowered by switch 1500 alone).
+static boolean SameLines(int a, int b)
 {
-    const failed_t *entry = FailedEntry(type, param);
+    int count = K_Specials_TriggerCount(a);
+    int i;
 
-    return entry != NULL
-        && leveltime < (idling ? SDL_min(entry->until, entry->since + (IDLE_TICS
+    if (sectors[a].tag == 0 || sectors[a].tag != sectors[b].tag || count == 0
+     || K_Specials_TriggerCount(b) != count)
+    {
+        return false;
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        if (K_Specials_TriggerLine(a, i) != K_Specials_TriggerLine(b, i))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// The entry a trigger with no way to its lines fails into: its own, else
+// one of a sector the same lines move (SameLines), so they fail as one.
+static failed_t *NoWayEntry(int sector)
+{
+    failed_t *entry = FailedEntry(GOAL_TRIGGER, sector);
+    int i;
+
+    for (i = 0; entry == NULL && i < num_failed; ++i)
+    {
+        if (failed[i].type == GOAL_TRIGGER && failed[i].no_way
+         && SameLines(failed[i].param, sector))
+        {
+            entry = &failed[i];
+        }
+    }
+
+    return entry;
+}
+
+// Whether an entry keeps its goal off the stack still - not so long while
+// idling.
+static boolean StillFailed(const failed_t *entry)
+{
+    return leveltime < (idling ? SDL_min(entry->until, entry->since + (IDLE_TICS
                                          << SDL_min(SDL_max(entry->count - 1, 0),
                                                     IDLE_DOUBLINGS)))
                                : entry->until);
+}
+
+// Failed, and not yet due to be tried again. A trigger with no way to its
+// lines fails every sector they move (SameLines).
+static boolean IsFailed(goal_type_t type, int param)
+{
+    int i;
+
+    for (i = 0; i < num_failed; ++i)
+    {
+        if (failed[i].type == type
+         && (failed[i].param == param
+             || (failed[i].no_way && SameLines(failed[i].param, param)))
+         && StillFailed(&failed[i]))
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 static boolean OnStack(goal_type_t type, int param)
@@ -1049,11 +1112,22 @@ static boolean LineWorks(int line)
         && (LineUses(line) < MAX_TRIGGERS || idling);
 }
 
-// Whether a line still works and moves its sectors one of the ways wanted
-// (k_move_t flags).
-static boolean LineHelps(int line, int want)
+// Whether a line still works and moves the sector one of the ways wanted
+// (k_move_t flags). A crusher's line raises only a crusher stopped low
+// (K_Graph_CrusherRaises): Doom II MAP14, crusher 256 at its top was taken
+// for what opens the door beside it, a fix that lasts, and its walk-over
+// lines were crossed for minutes.
+static boolean LineHelps(int line, int sector, int want)
 {
-    return LineWorks(line) && (K_Specials_MoverMoves(K_Specials_LineSpecial(line)) & want);
+    int special = K_Specials_LineSpecial(line);
+    int moves = K_Specials_MoverMoves(special);
+
+    if (K_Specials_Crusher(special) && !K_Graph_CrusherRaises(sector))
+    {
+        moves &= ~K_MOVE_CEILING_UP;
+    }
+
+    return LineWorks(line) && (moves & want);
 }
 
 static goal_t *Push(goal_type_t type, int param)
@@ -1129,13 +1203,18 @@ static void SetPlaceAside(int p)
 
 // Not pushed again for a while: FAIL_TICS, doubled each time it fails
 // again, up to MAX_FAIL_TICS. Never GO TO EXIT (PlanGoal waits instead). A
-// place is set aside instead (PLACE_SKIP).
-static void FailGoal(const char *why)
+// place is set aside instead (PLACE_SKIP). A trigger with no way to any of
+// its lines (no_way) fails with every sector the same lines move, in one
+// entry (SameLines): Doom II MAP14, the bot lowered lift 238 for the way to
+// the red key on through a row of six pillars, all lowered by switch 1500
+// behind the red door; each failed in turn, the lift back up meanwhile, and
+// lowered again for the next.
+static void FailGoalAs(const char *why, boolean no_way)
 {
     goal_t *goal = &goals[depth - 1];
-    failed_t *entry = FailedEntry(goal->type, goal->param);
-    char name[64];
-    int tics, i;
+    failed_t *entry = no_way ? NoWayEntry(goal->param) : FailedEntry(goal->type, goal->param);
+    char name[64], more[48] = "";
+    int tics, i, k;
 
     if (goal->type == GOAL_PLACE)
     {
@@ -1169,14 +1248,25 @@ static void FailGoal(const char *why)
 
     entry->type = goal->type;
     entry->param = goal->param;
+    entry->no_way = no_way;
     tics = FAIL_TICS << SDL_min(entry->count, 3);
     tics = SDL_min(tics, MAX_FAIL_TICS);
     entry->since = leveltime;
     entry->until = leveltime + tics;
     ++entry->count;
 
+    for (i = 0, k = 0; no_way && i < numsectors; ++i)
+    {
+        k += i != goal->param && SameLines(goal->param, i);
+    }
+
+    if (k > 0)
+    {
+        M_snprintf(more, sizeof(more), ", with %d more sector%s", k, k == 1 ? "" : "s");
+    }
+
     GoalName(goal, name, sizeof(name));
-    K_Log(K_LOG_BRAIN, K_LOG_WARN, "%s failed - %s; trying again in %d s", name, why,
+    K_Log(K_LOG_BRAIN, K_LOG_WARN, "%s failed%s - %s; trying again in %d s", name, more, why,
           tics / TICRATE);
     M_snprintf(entry->text, sizeof(entry->text), "%s - %s", name, why);
 
@@ -1186,6 +1276,11 @@ static void FailGoal(const char *why)
     }
 
     Pop();
+}
+
+static void FailGoal(const char *why)
+{
+    FailGoalAs(why, false);
 }
 
 // A candidate tried at the point, -1 if none.
@@ -1803,7 +1898,7 @@ static int Candidates(const goal_t *goal, candidate_t *out, int max)
                                  : trigger == K_TRIGGER_SHOOT ? "gun switch"
                                  : "walk-over line";
 
-                if (!LineHelps(line, goal->want))
+                if (!LineHelps(line, goal->param, goal->want))
                 {
                     continue;
                 }
@@ -1872,7 +1967,7 @@ static boolean LiveTrigger(int sector, int want)
 
     for (i = 0; i < K_Specials_TriggerCount(sector); ++i)
     {
-        if (LineHelps(K_Specials_TriggerLine(sector, i), want))
+        if (LineHelps(K_Specials_TriggerLine(sector, i), sector, want))
         {
             return true;
         }
@@ -1931,12 +2026,12 @@ static double OpeningCost(int sector)
         int line = K_Specials_TriggerLine(sector, i);
         double cost;
 
-        if (LineHelps(line, OPENING_MOVES))
+        if (LineHelps(line, sector, OPENING_MOVES))
         {
             return 0.0;
         }
 
-        if (!LineHelps(line, K_MOVE_DOOR))
+        if (!LineHelps(line, sector, K_MOVE_DOOR))
         {
             continue;
         }
@@ -2357,7 +2452,7 @@ static boolean FixPasses(goal_type_t type, int sector, int want)
     {
         int line = K_Specials_TriggerLine(sector, i);
 
-        if (!LineHelps(line, want))
+        if (!LineHelps(line, sector, want))
         {
             continue;
         }
@@ -2391,7 +2486,7 @@ static int FixKey(goal_type_t type, int sector, int want)
         int line = K_Specials_TriggerLine(sector, i);
         int needs = K_Specials_LockKey(K_Specials_LineSpecial(line));
 
-        if (!LineHelps(line, want))
+        if (!LineHelps(line, sector, want))
         {
             continue;
         }
@@ -3427,8 +3522,10 @@ static void PlanGoal(goal_t *goal)
     }
     else
     {
+        // A trigger none of whose lines was tried: no way to any, nor to
+        // those of the sectors the same lines move (FailGoalAs).
         LogReasons(name);
-        FailGoal(reason);
+        FailGoalAs(reason, goal->type == GOAL_TRIGGER && goal->num_tried == 0);
     }
 }
 
@@ -4032,7 +4129,7 @@ static boolean OneLineHelps(int sector, int want, int other)
     {
         int line = K_Specials_TriggerLine(sector, i);
 
-        if (LineHelps(line, want) && LineHelps(line, other))
+        if (LineHelps(line, sector, want) && LineHelps(line, sector, other))
         {
             return true;
         }

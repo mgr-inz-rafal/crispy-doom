@@ -3880,6 +3880,13 @@ int K_Graph_FloorSinking(int sector)
     return floor != NULL && floor->direction == -1;
 }
 
+int K_Graph_CrusherRaises(int sector)
+{
+    const ceiling_t *stopped = StoppedCrusher(&sectors[sector]);
+
+    return stopped != NULL && stopped->topheight > sectors[sector].ceilingheight;
+}
+
 int K_Graph_LiftTurnedBack(int sector)
 {
     if (lift_turns != NULL && lift_turns[sector] < MAX_TURNS)

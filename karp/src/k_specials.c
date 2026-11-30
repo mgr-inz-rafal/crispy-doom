@@ -348,6 +348,13 @@ int K_Specials_CrusherStart(int special, int *fast)
     return special == 6 || special == 25 || special == 73 || special == 77 || special == 141;
 }
 
+int K_Specials_Crusher(int special)
+{
+    int fast;
+
+    return special == 49 || K_Specials_CrusherStart(special, &fast);
+}
+
 int K_Specials_MoverMoves(int special)
 {
     switch (special)

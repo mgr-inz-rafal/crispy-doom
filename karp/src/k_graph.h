@@ -313,6 +313,14 @@ int K_Graph_SectorBusy(int sector);
 // down): no time to stand about on it (Doom II MAP08's sinking pillars).
 int K_Graph_FloorSinking(int sector);
 
+// Whether a line that sets crushers going raises the sector's ceiling: only
+// for a crusher stopped in stasis under its top (E2M2), set going again. One
+// set going from rest starts down from where its ceiling is, and one running
+// is left as it is (EV_DoCeiling), so neither ever opens a way (Doom II
+// MAP14: crusher 256, at its top, was set going over and over to open the
+// door beside it).
+int K_Graph_CrusherRaises(int sector);
+
 // A lift the player rode turned back before it could get off: something
 // the map does not show is in its way (a monster at its edge, a barrel).
 // Each time makes riding that lift count as a longer wait, until a ride on
