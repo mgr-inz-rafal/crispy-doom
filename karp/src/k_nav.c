@@ -196,8 +196,20 @@
 // to at a corner's speed, the run kept the momentum across its way, slower
 // along it, and fell short (E4M2: off the cross's south arm onto the sill
 // of door 9, a run-up of 8, come to from the north at 8 units a tic - off
-// the edge at 4.6, 10 units off the line, and down into the nukage).
+// the edge at 4.6, 10 units off the line, and down into the nukage). The
+// corners within JUMP_APPROACH before a run-up start are careful too, near
+// an edge or not: the start is by one, and a corner's swing carries on past
+// a short leg into it (E4M5: a run-up of 8 off block 111 onto the window
+// ledge to the exit, the leg into the start 8 long and straight on, the
+// corner 59 back turning 52 degrees - taken at 10 units a tic, the player
+// swung 30 units wide and off the edge, 95 times). Not the start itself for
+// such a corner: a jump found from a standing start can still have next to
+// no margin, landing by a tic's move (E4M9: down a corridor onto the end of
+// walkway 179, from 8 short of the edge at 7.4 units a tic; stopped there,
+// the bot was 0.3 further back, left at 7.2, and was 27 below the walkway
+// at its end - come to at a run, it left at 9.4).
 #define JUMP_START_SPEED 1.0
+#define JUMP_APPROACH 96.0
 
 // Within the advance radius of a waypoint, the target moves on to the next
 // one only if the player can go straight there: its box off walls by more
@@ -3466,13 +3478,26 @@ static double CellFloor(int cell)
     return K_Map_CellFloor(cell);
 }
 
+// Whether the route turns by more than CAREFUL_TURN at point k, neither the
+// first nor the last.
+static boolean TurnsAt(int k)
+{
+    k_vec2_t a = path.points[k - 1], b = path.points[k], c = path.points[k + 1];
+    double in = Distance(a, b), out = Distance(b, c);
+
+    return in > 1e-6 && out > 1e-6
+        && ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) / (in * out)
+           < cos(CAREFUL_TURN * K_PI / 180.0);
+}
+
 // Which route points to take carefully: near an edge, where the route
-// turns or steps down, and a jump's run-up start it turns into
-// (JUMP_START_SPEED). The edge is judged from the floor before the point.
+// turns or steps down, a jump's run-up start it turns into, and the corners
+// within JUMP_APPROACH before one (JUMP_START_SPEED). The edge is judged
+// from the floor before the point.
 static void MarkCareful(void)
 {
-    double turn_cos = cos(CAREFUL_TURN * K_PI / 180.0);
-    int k;
+    double back;
+    int k, j;
 
     if (path.num_points > careful_capacity)
     {
@@ -3484,27 +3509,37 @@ static void MarkCareful(void)
 
     for (k = 1; k < path.num_points - 1; ++k)
     {
-        k_vec2_t a = path.points[k - 1], b = path.points[k], c = path.points[k + 1];
-        double in = Distance(a, b), out = Distance(b, c);
         double before = CellFloor(path.cells[path.leg_cells[k - 1]]);
         double after = CellFloor(path.cells[path.leg_cells[k]]);
-        boolean turns = in > 1e-6 && out > 1e-6
-                     && ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y))
-                        / (in * out) < turn_cos;
 
         if (path.legs[k] == K_LEG_JUMP && path.legs[k - 1] == K_LEG_WALK)
         {
-            careful[k] = turns;
+            careful[k] = TurnsAt(k);
+            back = 0.0;
+
+            for (j = k - 1; j >= 1 && path.legs[j] == K_LEG_WALK && path.legs[j - 1] == K_LEG_WALK;
+                 --j)
+            {
+                back += Distance(path.points[j], path.points[j + 1]);
+
+                if (back >= JUMP_APPROACH)
+                {
+                    break;
+                }
+
+                careful[j] |= TurnsAt(j);
+            }
+
             continue;
         }
 
         if (path.legs[k] != K_LEG_WALK || path.legs[k - 1] != K_LEG_WALK
-         || (!turns && after >= before))
+         || (!TurnsAt(k) && after >= before))
         {
             continue;
         }
 
-        careful[k] = K_Graph_DropDistance(b, before, CAREFUL_REACH) < CAREFUL_REACH;
+        careful[k] = K_Graph_DropDistance(path.points[k], before, CAREFUL_REACH) < CAREFUL_REACH;
     }
 }
 
