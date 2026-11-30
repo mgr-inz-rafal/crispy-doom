@@ -850,6 +850,33 @@ int K_Specials_MoverTarget(int line, int sector, double *floor, double *ceiling)
     return true;
 }
 
+int K_Specials_LineMoves(int line, int sector)
+{
+    int moves = K_Specials_MoverMoves(lines[line].special);
+    int floors = moves & (K_MOVE_FLOOR_UP | K_MOVE_FLOOR_DOWN);
+    double floor, ceiling, now = sectors[sector].floorheight / (double) FRACUNIT;
+
+    // One way only: lifts and perpetual lifts are not worked out, and their
+    // floors go both ways anyway.
+    if (floors == 0 || floors == (K_MOVE_FLOOR_UP | K_MOVE_FLOOR_DOWN)
+     || !K_Specials_MoverTarget(line, sector, &floor, &ceiling))
+    {
+        return moves;
+    }
+
+    if (floor < now - 0.5)
+    {
+        return (moves & ~K_MOVE_FLOOR_UP) | K_MOVE_FLOOR_DOWN;
+    }
+
+    if (floor > now + 0.5)
+    {
+        return (moves & ~K_MOVE_FLOOR_DOWN) | K_MOVE_FLOOR_UP;
+    }
+
+    return moves;
+}
+
 int K_Specials_TriggerCount(int sector)
 {
     return trigger_count != NULL ? trigger_count[sector] : 0;

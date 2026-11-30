@@ -137,6 +137,13 @@ int K_Specials_Crusher(int special);
 // (lifts) or one not worked out (donuts, raising to a texture's height).
 int K_Specials_MoverTarget(int line, int sector, double *floor, double *ceiling);
 
+// How a mover line moves one sector it targets now, as k_move_t flags: its
+// special's way (K_Specials_MoverMoves), but a floor sent past its target
+// the other way goes there at once (T_MovePlane), so the way the target lies
+// from the floor now is the way it moves (E4M7: walk-over lines 505 and 612
+// "raise" block 92 to the lowest ceiling round it, 72, and drop it from 192).
+int K_Specials_LineMoves(int line, int sector);
+
 // The lines that move a sector (by its tag, or as a manual door's line),
 // from the specials at level load.
 int K_Specials_TriggerCount(int sector);

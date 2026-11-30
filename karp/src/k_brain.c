@@ -1133,14 +1133,15 @@ static boolean LineWorks(int line)
 }
 
 // Whether a line still works and moves the sector one of the ways wanted
-// (k_move_t flags). A crusher's line raises only a crusher stopped low
+// (k_move_t flags), the way its floor goes from where it is now
+// (K_Specials_LineMoves). A crusher's line raises only a crusher stopped low
 // (K_Graph_CrusherRaises): Doom II MAP14, crusher 256 at its top was taken
 // for what opens the door beside it, a fix that lasts, and its walk-over
 // lines were crossed for minutes.
 static boolean LineHelps(int line, int sector, int want)
 {
     int special = K_Specials_LineSpecial(line);
-    int moves = K_Specials_MoverMoves(special);
+    int moves = K_Specials_LineMoves(line, sector);
 
     if (K_Specials_Crusher(special) && !K_Graph_CrusherRaises(sector))
     {
@@ -7523,13 +7524,16 @@ void K_Brain_LevelCompleted(int secret)
 
 // What a trigger goal's line does for the way, and how it is worked: by its
 // special at level load (a one-shot line loses its own once used, and with
-// it what K_Specials_MoverTarget could tell).
+// it what K_Specials_MoverTarget could tell), the way the floor goes from
+// where it is (K_Specials_LineMoves) while the line still has it.
 static void TriggerKind(const goal_t *goal, int *opens, int *worked)
 {
     const k_map_t *map = K_Map_Get();
     int line = goal->planned ? goal->chosen.line : -1;
     int special = line >= 0 ? map->lines[line].special : 0;
-    int moves = K_Specials_MoverMoves(special);
+    int moves = special != 0 && K_Specials_LineSpecial(line) == special
+              ? K_Specials_LineMoves(line, goal->param)
+              : K_Specials_MoverMoves(special);
 
     *opens = goal->way_back ? K_OPENS_WAY_BACK
            : K_Specials_ManualDoor(special) || (moves & (K_MOVE_CEILING_UP | K_MOVE_DOOR))
