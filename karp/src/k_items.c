@@ -273,6 +273,9 @@ typedef struct
     double boss;            // of that, the Cyberdemons and spider masterminds
     double firepower;       // what killing the tough ones would take of the
                             // firepower in hand (GUARD_FIREPOWER)
+    double standing;        // of its guards, those met there whatever is
+                            // fought where the player is (K_Combat_Standing)
+    double standing_firepower;
     int seen;               // the tic it was last found, plus one
     int looked_tic;         // when its guards and spot were last looked at
     int next;               // in its bucket, -1 at the end
@@ -292,6 +295,8 @@ static double firepower_here;       // what killing the tough ones would take
                                     // of the firepower in hand
 static boolean sweep;              // the brain sweeps before the exit
 static boolean explore;             // -karpattitude explorer (EXPLORE_WORTH)
+static boolean trap_ahead;          // a trap on the way, the player not in shape
+                                    // for it (K_Items_TrapAhead)
 static boolean suit_paced;          // suits left lying for now (SUIT_NEXT)
 
 // P_GiveAmmo's clip sizes, and what a round of each is worth: clip,
@@ -1051,6 +1056,10 @@ void K_Items_Tick(void)
         {
             entry->guards = K_Combat_Danger(item->at.x, item->at.y, entry->z, &entry->boss,
                                             &entry->firepower);
+            entry->standing = K_Combat_Standing(
+                item->at.x, item->at.y, entry->z,
+                K_Specials_Cage((int) (R_PointInSubsector(entry->x, entry->y)->sector - sectors)),
+                &entry->standing_firepower);
             item->reachable = K_Graph_PickupSpot(item->at, &item->spot);
             item->num_off = item->reachable
                           ? K_Graph_PickupSpotsOff(item->at, item->off, K_ITEM_OFF) : 0;
@@ -1068,6 +1077,9 @@ void K_Items_Tick(void)
                          + entry->boss;
         }
 
+        // Its guards shut in with it, or standing by it, in full.
+        item->danger = SDL_max(item->danger, entry->standing);
+
         if (WeaponItem(entry->sprite, &weapon) && !player->weaponowned[weapon]
          && PistolOnly(player))
         {
@@ -1075,9 +1087,10 @@ void K_Items_Tick(void)
         }
 
         // Of the firepower in hand, what its guards would take beyond those
-        // fought where the player is anyway, less what it gives back
-        // (GUARD_FIREPOWER).
-        item->firepower = SDL_max(0.0, entry->firepower - firepower_here);
+        // fought where the player is anyway (but those standing by it), less
+        // what it gives back (GUARD_FIREPOWER).
+        item->firepower = SDL_max(SDL_max(0.0, entry->firepower - firepower_here),
+                                  entry->standing_firepower);
 
         if (item->firepower > 0.0 && Gives(player, entry, rounds, &gives_weapon))
         {
@@ -1164,10 +1177,11 @@ void K_Items_Tick(void)
             item->reach = SDL_max(item->reach, (item->dropped ? DROP_REACH : ROOM_REACH)
                                                * (1.0 - item->danger / ROOM_DANGER));
         }
-        else if (item->danger < ROOM_DANGER && item->kind == K_ITEM_HEALTH && fights
-              && player->health < 100 && item->together >= URGENT_HEALTH)
+        else if (item->danger < ROOM_DANGER && item->kind == K_ITEM_HEALTH
+              && (fights || trap_ahead) && player->health < 100
+              && item->together >= URGENT_HEALTH)
         {
-            item->reach = condition->health != K_NEED_OK
+            item->reach = condition->health != K_NEED_OK || trap_ahead
                         ? REACH_ANY
                         : SDL_max(item->reach,
                                   HEALTH_REACH * (1.0 - item->danger / ROOM_DANGER));
@@ -1236,6 +1250,11 @@ void K_Items_Sweep(int on)
 void K_Items_Explore(int on)
 {
     explore = on;
+}
+
+void K_Items_TrapAhead(int on)
+{
+    trap_ahead = on;
 }
 
 int K_Items_SuitPaced(void)

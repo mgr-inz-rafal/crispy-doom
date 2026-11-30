@@ -129,6 +129,24 @@ void K_Combat_LogSummary(void);
 // hand, weighed alike: 0.5 for half of it (k_combat.c: FIREPOWER_ALL).
 double K_Combat_Danger(double x, double y, double floor, double *boss, double *firepower);
 
+// What the live monsters shut in a cage (K_Specials_Cage) would cost in
+// health, all of them, awake or not: let out, they come (the user, MADDOOM
+// E3M6: a baron on each of two medikits, sealed in, let out together by
+// the yellow key room's threshold). firepower as K_Combat_Danger's; count
+// gets how many, kind the costliest one's kind (a mobjtype_t, -1 for none);
+// either may be NULL.
+double K_Combat_CageDanger(int cage, double *firepower, int *count, int *kind);
+
+// The guards an item at (x, y) cannot be had without meeting, whatever is
+// fought where the player is: the monsters shut in its cage with it (-1 for
+// none), and those standing by it, in sight, within 96 (k_combat.c:
+// GUARD_NEAR) - each as K_Combat_MonsterCost. firepower as K_Combat_Danger's.
+double K_Combat_Standing(double x, double y, double floor, int cage, double *firepower);
+
+// The player's health and what its armour adds to it, as a fight takes it
+// (the share the armour soaks up, while it lasts).
+double K_Combat_Means(void);
+
 // What picking up rounds more of each ammo (ammotype_t; NUMAMMO of them,
 // within what the player carries) and the weapon (weapontype_t; NUMWEAPONS
 // for none) would add to the firepower in hand, as a share of it: 0.5 for

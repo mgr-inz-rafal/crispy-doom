@@ -806,7 +806,9 @@ static boolean WaitLine(const k_activity_t *activity, char *buf, int len)
             return true;
 
         case K_ACTION_CRUSHER:
-            M_StringCopy(buf, "WAITING FOR A CRUSHER TO RISE", len);
+            M_StringCopy(buf, K_Nav_GetStatus()->crusher_blocked
+                              ? "WAITING FOR THE WAY UNDER A CRUSHER TO CLEAR"
+                              : "WAITING FOR A CRUSHER TO RISE", len);
             return true;
 
         default:

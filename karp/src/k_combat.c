@@ -1385,6 +1385,13 @@ extern void A_CyberAttack();
 #define DANGER_FULL 512.0
 #define ASLEEP_AWAY 0.5
 
+// An item's guards met there whatever is fought where the player is
+// (K_Combat_Standing): those shut in a cage with it, and those standing
+// within GUARD_NEAR of it (MADDOOM's E3M6: a medikit with a baron on it, the
+// baron fought from 90 off, counted as fought anyway; the fight was broken
+// off for the medikit 15 times over, each time back into the baron).
+#define GUARD_NEAR 96.0
+
 // And what killing them would take of the firepower in hand: of each tough
 // one (above WEAK_HEALTH), its health over what the guns held could do to it
 // with the rounds there are (InHand), weighed as its danger is; one nothing
@@ -6027,12 +6034,43 @@ static unsigned int Hash(unsigned int x)
     return x;
 }
 
+// Whether a step to `at` puts the player's box under a crusher that runs
+// (K_Graph_BoxUnderCrusher), from out from under every one: no fight's step,
+// dodge or spot takes it there (MADDOOM's E3M6: fights in the gaps between
+// four crushers 64 apart, the bot backing off from demons and crushed under
+// the crusher behind, twice to death). From under one already, any step:
+// it is on its way out.
+static boolean IntoCrusher(k_vec2_t at)
+{
+    static int judged = -1;
+    static boolean under;
+
+    if (judged != gametic)
+    {
+        k_pose_t pose;
+        k_vec2_t me;
+
+        judged = gametic;
+        under = false;
+
+        if (K_Map_GetPlayer(&pose))
+        {
+            me.x = pose.x;
+            me.y = pose.y;
+            under = K_Graph_BoxUnderCrusher(me);
+        }
+    }
+
+    return !under && K_Graph_BoxUnderCrusher(at);
+}
+
 // Whether the player can step to a point: floor it can walk onto from the
 // floor it stands on, clear of walls, solid things and monsters, not within
 // `edge` of an edge it could slip off, and not a floor that hurts unless it
-// stands on one already. Clear of the teleport lines too, but those it
-// stands just behind (K_Graph_StepClearance: off a pad; stepping back over
-// one from its front is Trips').
+// stands on one already, nor under a crusher (IntoCrusher). Clear of the
+// teleport lines too, but those it stands just behind
+// (K_Graph_StepClearance: off a pad; stepping back over one from its front
+// is Trips').
 static boolean Steppable(k_vec2_t at, double floor, boolean hurts, double edge)
 {
     const k_map_t *map = K_Map_Get();
@@ -6040,7 +6078,7 @@ static boolean Steppable(k_vec2_t at, double floor, boolean hurts, double edge)
     double cell_floor;
     int i;
 
-    if (cell < 0 || K_Map_CellBlock(cell) >= 0)
+    if (cell < 0 || K_Map_CellBlock(cell) >= 0 || IntoCrusher(at))
     {
         return false;
     }
@@ -8956,11 +8994,9 @@ static boolean FindPeek(const player_t *player, int index, k_vec2_t *spot, k_vec
 
 // Each tic: whether the player is outmatched (OUTMATCH_SHARE), logged as it
 // begins and ends.
-static void UpdateOutmatched(const player_t *player)
+static void UpdateOutmatched(void)
 {
-    double share = player->armortype >= 2 ? 0.5 : player->armortype == 1 ? 1.0 / 3.0 : 0.0;
-    double means = player->health
-                 + SDL_min(player->armorpoints, player->health * share / (1.0 - share));
+    double means = K_Combat_Means();
     double cost = 0.0;
     int count = 0, i, k;
 
@@ -9329,7 +9365,7 @@ void K_Combat_Tick(int driving)
         UpdateClear();
         UpdateComfy(player);
         UpdateOnWay(me);
-        UpdateOutmatched(player);
+        UpdateOutmatched();
         UpdateReserve(player);
         UpdateDaring(player);
         UpdateBlocker(me);
@@ -10024,6 +10060,108 @@ double K_Combat_Danger(double x, double y, double floor, double *boss, double *f
     }
 
     return danger;
+}
+
+double K_Combat_CageDanger(int cage, double *firepower, int *count, int *kind)
+{
+    const player_t *player = &players[consoleplayer];
+    double danger = 0.0, most = -1.0;
+    int i;
+
+    if (firepower != NULL)
+    {
+        *firepower = 0.0;
+    }
+
+    if (count != NULL)
+    {
+        *count = 0;
+    }
+
+    if (kind != NULL)
+    {
+        *kind = -1;
+    }
+
+    for (i = 0; i < num_monsters && cage >= 0; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+        double cost = Kind(monster->type)->cost, in_hand;
+
+        if (cost <= 0.0
+         || K_Specials_Cage((int) (monster_mobjs[i]->subsector->sector - sectors)) != cage)
+        {
+            continue;
+        }
+
+        danger += cost;
+
+        if (count != NULL)
+        {
+            ++*count;
+        }
+
+        if (kind != NULL && cost > most)
+        {
+            most = cost;
+            *kind = monster->type;
+        }
+
+        if (firepower != NULL && SpawnHealth(monster->type) > WEAK_HEALTH && player->mo != NULL)
+        {
+            in_hand = InHand(player, monster);
+            *firepower += in_hand > 0.0 ? SDL_min(monster->health / in_hand, FIREPOWER_ALL)
+                                        : FIREPOWER_ALL;
+        }
+    }
+
+    return danger;
+}
+
+double K_Combat_Standing(double x, double y, double floor, int cage, double *firepower)
+{
+    const player_t *player = &players[consoleplayer];
+    k_vec2_t at = { x, y };
+    double danger = 0.0, in_hand;
+    int i;
+
+    *firepower = 0.0;
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+        double cost = K_Combat_MonsterCost(i);
+
+        if (cost <= 0.0
+         || (!(cage >= 0
+               && K_Specials_Cage((int) (monster_mobjs[i]->subsector->sector - sectors)) == cage)
+             && (Distance(monster->at, at) > GUARD_NEAR
+                 || !K_Sight_Check(monster->at.x, monster->at.y,
+                                   monster->z + monster->height * 0.75, x, y, floor,
+                                   floor + PLAYER_HEIGHT))))
+        {
+            continue;
+        }
+
+        danger += cost;
+
+        if (SpawnHealth(monster->type) > WEAK_HEALTH && player->mo != NULL)
+        {
+            in_hand = InHand(player, monster);
+            *firepower += in_hand > 0.0 ? SDL_min(monster->health / in_hand, FIREPOWER_ALL)
+                                        : FIREPOWER_ALL;
+        }
+    }
+
+    return danger;
+}
+
+double K_Combat_Means(void)
+{
+    const player_t *player = &players[consoleplayer];
+    double share = player->armortype >= 2 ? 0.5 : player->armortype == 1 ? 1.0 / 3.0 : 0.0;
+
+    return player->health + SDL_min(player->armorpoints, player->health * share / (1.0 - share));
 }
 
 // What the rounds of each ammo type could do from the guns held, the weapon

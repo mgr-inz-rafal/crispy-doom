@@ -70,6 +70,7 @@
 
 // The player's radius (MT_PLAYER): its box is twice that wide.
 #define PLAYER_RADIUS 16.0
+#define PLAYER_HEIGHT 56.0
 
 // The highest step the player climbs (P_TryMove).
 #define MAX_STEP_UP 24.0
@@ -1771,4 +1772,72 @@ int K_Map_GetPlayer(k_pose_t *pose)
     pose->floor = FixedToMap(mo->floorz);
     pose->cell = K_Map_StandingCell(pose->x, pose->y, pose->floor);
     return 1;
+}
+
+int K_Map_ThingInWay(const k_vec2_t *points, int count, double floor, double clear,
+                     double awake, k_inway_t *found)
+{
+    const mobj_t *player = players[consoleplayer].mo;
+    const thinker_t *thinker;
+    boolean any = false;
+
+    for (thinker = thinkercap.next; thinker != &thinkercap; thinker = thinker->next)
+    {
+        const mobj_t *mo = (const mobj_t *) thinker;
+        k_vec2_t at;
+        double reach, z, along = 0.0;
+        int i;
+
+        if (thinker->function.acp1 != (actionf_p1) P_MobjThinker || mo == player
+         || mo->health <= 0 || (mo->flags & (MF_SOLID | MF_SHOOTABLE)) != (MF_SOLID | MF_SHOOTABLE))
+        {
+            continue;
+        }
+
+        z = FixedToMap(mo->z);
+
+        if (z >= floor + PLAYER_HEIGHT || z + FixedToMap(mo->height) <= floor)
+        {
+            continue;
+        }
+
+        at.x = FixedToMap(mo->x);
+        at.y = FixedToMap(mo->y);
+        reach = FixedToMap(mo->radius) + PLAYER_RADIUS + clear
+              + (mo->target != NULL && (mo->flags & MF_COUNTKILL) ? awake : 0.0);
+
+        for (i = 0; i + 1 < count; ++i)
+        {
+            double dx = points[i + 1].x - points[i].x, dy = points[i + 1].y - points[i].y;
+            double length2 = dx * dx + dy * dy;
+            double t = length2 > 0.0 ? ((at.x - points[i].x) * dx + (at.y - points[i].y) * dy)
+                                       / length2 : 0.0;
+
+            if (i == 0 && t < 0.0)
+            {
+                break;
+            }
+
+            t = SDL_max(0.0, SDL_min(t, 1.0));
+
+            if (hypot(points[i].x + dx * t - at.x, points[i].y + dy * t - at.y) < reach)
+            {
+                along += t * sqrt(length2);
+
+                if (!any || along < found->along)
+                {
+                    found->at = at;
+                    found->along = along;
+                    found->type = mo->type;
+                    any = true;
+                }
+
+                break;
+            }
+
+            along += sqrt(length2);
+        }
+    }
+
+    return any;
 }

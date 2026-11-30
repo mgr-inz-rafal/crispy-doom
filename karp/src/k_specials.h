@@ -179,6 +179,19 @@ int K_Specials_BossEnding(void);
 // may be NULL). Returns how many there are.
 int K_Specials_FindMonsters(int type, k_vec2_t *at, int max);
 
+// The cage a sector is in, or -1: a few sectors, not the player's, with no
+// way out for a monster but through a sector shut now - a monster closet
+// behind a wall that lowers, or a door only a line opens; or a room behind
+// lines that block monsters (k_specials.c: CAGE_*). Live; the number is no
+// more than a name for the cage, good for the tic.
+int K_Specials_Cage(int sector);
+
+// The cages a line opens, worked now (a switch, a walk-over line; not a
+// manual door, the player's own way in): those on the edge of a sector it
+// moves that is shut now and would no longer be. Up to max; returns how
+// many. None for a line used up.
+int K_Specials_LineCages(int line, int *cages, int max);
+
 #ifdef __cplusplus
 }
 #endif

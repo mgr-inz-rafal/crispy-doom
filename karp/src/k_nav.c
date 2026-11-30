@@ -34,11 +34,14 @@
 //	brought up first if need be, and only once it is ready to fire.
 //
 //	Crushers that run for good: the player stops K_CRUSHER_BACK short of
-//	one, facing it, and runs under it once its ceiling will stay up from
-//	when the player's box gets under it to when it is out, timed from where
-//	it stands and how fast it goes (K_Graph_CrusherClear, K_Graph_RunTics);
-//	at speed, it goes on without stopping if the timing works already.
-//	Nothing pauses the route under one.
+//	one (between two close ones, in the middle of the gap), facing it, and
+//	runs under it once its ceiling will stay up from when the player's box
+//	gets under it to when it is out, timed from where it stands and how
+//	fast it goes (K_Graph_CrusherClear, K_Graph_RunTics); at speed, it goes
+//	on without stopping if the timing works already. Only with nothing in
+//	the run's way: a monster there is waited out at the spot, and one come
+//	into it during the run is backed out from, to the spot. Nothing pauses
+//	the route under one.
 //
 //	Teleporters: the player runs across the line, and the route goes on
 //	from the destination. No slowing down: a teleport stops the player
@@ -319,6 +322,33 @@
 #define CRUSHER_STOP 10.0
 #define CRUSHER_STEP 8.0
 
+// The spot to wait at for a crusher is judged by the sector under the way
+// back from it, every CRUSHER_PROBE (CrusherBack).
+#define CRUSHER_PROBE 4.0
+
+// A run under a crusher is begun only with its way clear (CrusherInWay):
+// nothing within CRUSHER_CLEAR of the player's box from the player to where
+// it comes out, and CRUSHER_BEYOND on - or, with another crusher close
+// past, to the spot to wait for that one at; monsters after someone
+// CRUSHER_AWAKE further off, as they move meanwhile. Up to
+// CRUSHER_WAY_POINTS points of the route. Something in the way is waited
+// out at the spot (fought from there, as at any crusher) for up to
+// CRUSHER_BLOCKED_TICS. Something come into the way during the run while
+// there is still time to get out from under the ceiling backwards
+// (BackFits; else on), or stuck under the crusher, the player backs out to
+// the spot it set off from (or would have), and goes on from there once
+// within CRUSHER_BACK_ARRIVE of it and stopped, or after CRUSHER_BACK_TICS.
+// With the thing in the way within CRUSHER_BACK_CLEAR of that spot, to the
+// one before the crusher behind.
+#define CRUSHER_CLEAR 8.0
+#define CRUSHER_BEYOND 32.0
+#define CRUSHER_AWAKE 64.0
+#define CRUSHER_WAY_POINTS 32
+#define CRUSHER_BLOCKED_TICS (30 * TICRATE)
+#define CRUSHER_BACK_ARRIVE 8.0
+#define CRUSHER_BACK_TICS (3 * TICRATE)
+#define CRUSHER_BACK_CLEAR 64.0
+
 // Further than the player can move in a tic (MAXMOVE on each axis): it
 // teleported.
 #define TELEPORT_JUMP 64.0
@@ -459,6 +489,9 @@ typedef struct
     int press_tic;          // the tic of the last press
     boolean jump_ride;      // a ride that ends in a jump: facing its way
     boolean set_off;        // a line that sets a crusher going, stepped over
+    boolean in_way;         // a crusher: something in the way of the run
+    int blocked;            // a crusher: tics waited for that, in PHASE_WAIT
+    int in_way_since;       // status.tics when it came into the way
 } action_t;
 
 static k_path_t path;
@@ -500,6 +533,16 @@ static int crusher_sector;
 static int crusher_past;
 static k_vec2_t crusher_exit;
 static int crusher_since;
+
+// The way of a run under a crusher, judged for things in it (CrusherWay).
+static k_vec2_t crusher_way[CRUSHER_WAY_POINTS];
+
+// Backing out from under a crusher (CRUSHER_BACK_*): whether, to where,
+// since when (status.tics); or too late for that on this run (BackFits).
+static boolean crusher_backing;
+static k_vec2_t crusher_back_to;
+static int crusher_back_since;
+static boolean crusher_pushing;
 
 // Going round a spare item (PassSpare): the item, -1 when none; the
 // waypoint past it the route goes on from; the way the player came at it,
@@ -2490,33 +2533,101 @@ static int RouteSector(int r)
     return map->subsectors[map->cells[path.cells[r]].subsector].sector;
 }
 
-// Where to wait for the crusher at the crossing out of route cell r:
-// K_CRUSHER_BACK back along the route from it, walked, not back under
-// another crusher (E2M2's are 160 to 224 apart).
-static k_vec2_t CrusherSpot(int r)
+// The way straight back across the route's crossing out of route cell r: the
+// unit normal of its portal, pointing into cell r.
+static k_vec2_t CrossingBack(int r)
 {
+    const k_portal_t *portal = &K_Graph_Get()->portals[path.portals[r]];
+    k_vec2_t inside = K_Map_Get()->cells[path.cells[r]].centroid;
+    double length = SDL_max(Distance(portal->a, portal->b), 1e-6);
+    k_vec2_t back = { -(portal->b.y - portal->a.y) / length,
+                      (portal->b.x - portal->a.x) / length };
+
+    if ((inside.x - (portal->a.x + portal->b.x) * 0.5) * back.x
+        + (inside.y - (portal->a.y + portal->b.y) * 0.5) * back.y < 0.0)
+    {
+        back.x = -back.x;
+        back.y = -back.y;
+    }
+
+    return back;
+}
+
+// Where to wait for the crusher at the crossing out of route cell r, and how
+// far back along the route from where it goes under it, about. With another
+// crusher behind, straight back across the crossing nearer than
+// K_CRUSHER_BACK + K_CRUSHER_BOX (judged by the sector under the way back,
+// every CRUSHER_PROBE, as far as the player could step), in the middle of the
+// gap between the two (*between), the box clear of both (MADDOOM's E3M6:
+// four crushers 128 long and 64 apart; stopped at the edge of the one
+// behind, the box was 16 under it - a hit for 10 before every run, 80 health
+// in one wait). Else K_CRUSHER_BACK back along the route, walked, not back
+// under another crusher (E2M2's are 160 to 224 apart).
+static double CrusherBack(int r, boolean *between, k_vec2_t *spot)
+{
+    const k_map_t *map = K_Map_Get();
     int k = ExitPoint(r);
-    k_vec2_t spot = path.points[k];
-    double left = K_CRUSHER_BACK;
+    k_vec2_t from = path.points[k], back = CrossingBack(r);
+    double floor = CellFloor(path.cells[r]), left = K_CRUSHER_BACK, d;
+    boolean hurts = CellHurts(path.cells[r]);
+
+    *between = false;
+
+    for (d = CRUSHER_PROBE; d <= K_CRUSHER_BACK + K_CRUSHER_BOX; d += CRUSHER_PROBE)
+    {
+        k_vec2_t at = { from.x + back.x * d, from.y + back.y * d };
+        int cell = K_Map_CellAt(at.x, at.y);
+
+        if (cell >= 0
+         && K_Graph_IsCrusher(map->subsectors[map->cells[cell].subsector].sector))
+        {
+            d = (d - CRUSHER_PROBE * 0.5) * 0.5;
+            spot->x = from.x + back.x * d;
+            spot->y = from.y + back.y * d;
+            *between = true;
+            return d;
+        }
+
+        if (cell < 0 || !Steppable(at, floor, hurts))
+        {
+            break;
+        }
+
+        floor = K_Map_CellFloor(cell);
+    }
+
+    *spot = from;
 
     while (k > 0 && left > 0.0 && path.legs[k - 1] == K_LEG_WALK
         && !K_Graph_IsCrusher(RouteSector(path.leg_cells[k - 1])))
     {
         k_vec2_t before = path.points[k - 1];
-        double length = Distance(spot, before);
+        double length = Distance(*spot, before);
 
         if (length >= left)
         {
-            spot.x += (before.x - spot.x) * left / length;
-            spot.y += (before.y - spot.y) * left / length;
+            spot->x += (before.x - spot->x) * left / length;
+            spot->y += (before.y - spot->y) * left / length;
+            left = 0.0;
             break;
         }
 
         left -= length;
-        spot = before;
+        *spot = before;
         --k;
     }
 
+    return K_CRUSHER_BACK - left;
+}
+
+// Where to wait for the crusher at the crossing out of route cell r
+// (CrusherBack).
+static k_vec2_t CrusherSpot(int r)
+{
+    boolean between;
+    k_vec2_t spot;
+
+    CrusherBack(r, &between, &spot);
     return spot;
 }
 
@@ -2757,9 +2868,98 @@ static double RouteAlong(k_vec2_t at, int k)
     return along;
 }
 
+// Another crusher close past the one the route comes out from under into
+// route cell past - near enough that the spot to wait for it at is in the
+// gap between them (CrusherBack): how far along the route from the player
+// that spot is; -1 if none.
+static double NextCrusherStop(k_vec2_t at, int past)
+{
+    double out = RouteAlong(at, ExitPoint(past - 1));
+    int r;
+
+    for (r = past; r < path.num_cells - 1; ++r)
+    {
+        int k = ExitPoint(r);
+        boolean between;
+        double back;
+        k_vec2_t spot;
+
+        if (RouteAlong(at, k) - out > K_CRUSHER_BACK + K_CRUSHER_BOX
+         || path.legs[k - 1] != K_LEG_WALK)
+        {
+            return -1.0;
+        }
+
+        if (K_Graph_IsCrusher(RouteSector(r + 1)))
+        {
+            back = CrusherBack(r, &between, &spot);
+            return between ? RouteAlong(at, k) - back : -1.0;
+        }
+    }
+
+    return -1.0;
+}
+
+// The way from the player `length` along the route, walked, into
+// crusher_way; the count of its points.
+static int WayAlong(k_vec2_t at, double length)
+{
+    k_vec2_t from = at;
+    int count = 0, k;
+
+    crusher_way[count++] = at;
+
+    for (k = SDL_max(status.target, 1); k < path.num_points && count < CRUSHER_WAY_POINTS
+                                        && length > 0.0 && path.legs[k - 1] == K_LEG_WALK; ++k)
+    {
+        double leg = Distance(from, path.points[k]);
+
+        if (leg >= length)
+        {
+            crusher_way[count].x = from.x + (path.points[k].x - from.x) * length / leg;
+            crusher_way[count].y = from.y + (path.points[k].y - from.y) * length / leg;
+            ++count;
+            break;
+        }
+
+        crusher_way[count++] = path.points[k];
+        length -= leg;
+        from = path.points[k];
+    }
+
+    return count;
+}
+
+// Something in the way of a run under the crusher crossed out of route
+// cell r (CRUSHER_CLEAR, CRUSHER_BEYOND, NextCrusherStop): run into under
+// it, the player stops there (MADDOOM's E3M6: demons in the corridor of
+// four crushers, in a gap and under the next, the bot held up under the
+// third and crushed, twice). Monsters after someone `awake` further off.
+static boolean CrusherInWay(k_vec2_t at, int r, double awake, k_inway_t *found)
+{
+    int past = CrusherPast(r);
+    double stop = past < path.num_cells ? NextCrusherStop(at, past) : -1.0;
+    double length = stop >= 0.0 ? stop
+                  : RouteAlong(at, CrusherExitPoint(past)) + CRUSHER_BEYOND;
+    double floor, ceiling;
+
+    K_Map_SectorHeights(RouteSector(r + 1), &floor, &ceiling);
+    return K_Map_ThingInWay(crusher_way, WayAlong(at, length), floor, CRUSHER_CLEAR, awake,
+                            found);
+}
+
+// What a thing in the way is, for the log.
+static const char *InWayName(const k_inway_t *found)
+{
+    return found->type == MT_BARREL ? "barrel" : K_Combat_KindName(found->type);
+}
+
 // Whether a run under the crusher at the crossing out of route cell r,
 // begun now at the player's speed along the way, is out before its ceiling
 // comes down (K_CRUSHER_BOX, K_CRUSHER_SPARE), CRUSHER_LATENCY tics late.
+// With another crusher close past it, the player may stop in the gap
+// between them (NextCrusherStop): out from under this one by the time it
+// gets there, slowing down to it (CRUSHER_STOP).
 static boolean CrusherFits(k_vec2_t at, int r)
 {
     int in = ExitPoint(r), out = CrusherExitPoint(CrusherPast(r));
@@ -2787,7 +2987,14 @@ static boolean CrusherFits(k_vec2_t at, int r)
     }
     else
     {
+        double stop = NextCrusherStop(at, CrusherPast(r));
+
         leave = K_Graph_RunTics(speed, RouteAlong(at, out) + K_CRUSHER_BOX);
+
+        if (stop >= 0.0)
+        {
+            leave = SDL_max(leave, K_Graph_RunTics(speed, stop) + CRUSHER_STOP);
+        }
     }
 
     return K_Graph_CrusherClear(action.sector, (int) enter + CRUSHER_LATENCY - 1,
@@ -2801,6 +3008,9 @@ static boolean CrusherFits(k_vec2_t at, int r)
 // timed.
 static boolean UpdateCrusher(k_vec2_t at, double speed, int r)
 {
+    k_inway_t found;
+    boolean in_way;
+
     if (action.set_off)
     {
         if (action.tics > CRUSHER_TICS)
@@ -2812,9 +3022,36 @@ static boolean UpdateCrusher(k_vec2_t at, double speed, int r)
         return true;
     }
 
-    if (CrusherFits(at, r))
+    // Something in the way of the run: waited out at the spot.
+    in_way = CrusherInWay(at, r, CRUSHER_AWAKE, &found);
+    status.crusher_blocked = in_way;
+
+    if (in_way && !action.in_way)
+    {
+        action.in_way_since = status.tics;
+        K_Log(K_LOG_NAV, K_LOG_INFO, "the %s at (%.0f,%.0f) is in the way under the crusher "
+              "(sector %d) at line %d - waiting at (%.0f,%.0f) till it is clear",
+              InWayName(&found), found.at.x, found.at.y, action.sector, action.line,
+              action.spot.x, action.spot.y);
+    }
+    else if (!in_way && action.in_way)
+    {
+        K_Log(K_LOG_NAV, K_LOG_INFO, "the way under the crusher (sector %d) clear after %.1f s",
+              action.sector, (double) (status.tics - action.in_way_since) / TICRATE);
+    }
+
+    action.in_way = in_way;
+
+    if (in_way && action.phase == PHASE_WAIT && ++action.blocked > CRUSHER_BLOCKED_TICS)
+    {
+        FailAction("something stays in the way under the crusher");
+        return false;
+    }
+
+    if (!in_way && CrusherFits(at, r))
     {
         crusher_run = r;
+        crusher_pushing = false;
         crusher_sector = action.sector;
         crusher_past = CrusherPast(r);
         crusher_exit = path.points[CrusherExitPoint(crusher_past)];
@@ -2833,12 +3070,87 @@ static boolean UpdateCrusher(k_vec2_t at, double speed, int r)
         K_Log(K_LOG_NAV, K_LOG_INFO, "waiting at (%.0f,%.0f) for the crusher (sector %d) at "
               "line %d to rise", action.spot.x, action.spot.y, action.sector, action.line);
     }
-    else if (action.phase == PHASE_WAIT && action.tics > CRUSHER_TICS)
+    else if (action.phase == PHASE_WAIT && action.tics - action.blocked > CRUSHER_TICS)
     {
         FailAction("the crusher never leaves time to run under it");
         return false;
     }
 
+    return true;
+}
+
+static void StartRoute(void);
+static boolean Replan(k_vec2_t at, const char *why);
+
+// Whether backing out from under the crusher being run under still gets the
+// player's box out before its ceiling comes down: stopping, at the braking
+// tuning counts on, then back past where the run went in (K_CRUSHER_BOX),
+// CRUSHER_LATENCY tics late. Not under it yet, it does.
+static boolean BackFits(k_vec2_t at, double speed)
+{
+    double stop = speed * speed / (2.0 * tuning.braking), tics;
+
+    if (!K_Graph_BoxUnderCrusher(at))
+    {
+        return true;
+    }
+
+    tics = speed / tuning.braking
+         + K_Graph_RunTics(0.0, Distance(at, path.points[ExitPoint(crusher_run)]) + stop
+                                + K_CRUSHER_BOX);
+    return K_Graph_CrusherClear(crusher_sector, 0,
+                                (int) ceil(tics) + CRUSHER_LATENCY + K_CRUSHER_SPARE);
+}
+
+// Something come into the way of the run under the crusher (CrusherInWay;
+// found, or NULL for stuck under it): back to the spot it was waited for at,
+// or would have been (CrusherSpot), and on from there once there
+// (CRUSHER_BACK_*) - waiting for the way to clear. With the thing by that
+// spot, the one before the crusher behind (run on into this one at speed).
+static boolean StartCrusherBack(k_vec2_t at, const k_pose_t *pose, const k_inway_t *found)
+{
+    char text[K_LOG_LINE_LEN], why[96];
+    int sector = crusher_sector, r = crusher_run;
+    k_vec2_t spot = CrusherSpot(r);
+
+    if (found != NULL && Distance(found->at, spot) < CRUSHER_BACK_CLEAR)
+    {
+        while (--r >= 0 && !(K_Graph_IsCrusher(RouteSector(r + 1))
+                             && !K_Graph_IsCrusher(RouteSector(r))))
+        {
+        }
+
+        spot = r >= 0 ? CrusherSpot(r) : spot;
+    }
+
+    if (found != NULL)
+    {
+        M_snprintf(why, sizeof(why), "the %s at (%.0f,%.0f) came into the way",
+                   InWayName(found), found->at.x, found->at.y);
+    }
+    else
+    {
+        M_snprintf(why, sizeof(why), "stuck at (%.0f,%.0f)", at.x, at.y);
+    }
+
+    K_Path_Find(&path, at, pose->cell, spot);
+    K_Path_Describe(&path, text, sizeof(text));
+
+    if (path.result != K_PATH_FOUND)
+    {
+        K_Log(K_LOG_NAV, K_LOG_WARN, "under the crusher (sector %d), %s - no way back to "
+              "(%.0f,%.0f): %s", sector, why, spot.x, spot.y, text);
+        return Replan(at, why);
+    }
+
+    K_Log(K_LOG_NAV, K_LOG_INFO, "backing out from under the crusher (sector %d) to (%.0f,%.0f), "
+          "%.0f units: %s - %s", sector, spot.x, spot.y, Distance(at, spot), why, text);
+    ++status.replans;
+    StartRoute();
+    crusher_backing = true;
+    crusher_back_to = spot;
+    crusher_back_since = status.tics;
+    status.crusher_blocked = true;
     return true;
 }
 
@@ -3204,6 +3516,8 @@ static void StartRoute(void)
     jump_run_anyway = -1;
     jump_brakes = 0;
     crusher_run = -1;
+    crusher_backing = false;
+    status.crusher_blocked = false;
     spare_item = -1;
     unstick_tics = 0;
     wiggling = false;
@@ -4025,6 +4339,7 @@ k_navstate_t K_Nav_Tick(void)
 {
     k_pose_t pose;
     k_vec2_t at;
+    k_inway_t found;
     boolean teleported;
     char text[160];
 
@@ -4085,6 +4400,40 @@ k_navstate_t K_Nav_Tick(void)
     }
 
     TrackJump(&pose, at);
+
+    // Something come into the way of a run under a crusher: back out of it,
+    // if there is still time; else on.
+    if (crusher_run >= 0 && !crusher_pushing && CrusherInWay(at, crusher_run, 0.0, &found))
+    {
+        if (BackFits(at, status.speed))
+        {
+            StartCrusherBack(at, &pose, &found);
+            return status.state;
+        }
+
+        K_Log(K_LOG_NAV, K_LOG_INFO, "the %s at (%.0f,%.0f) came into the way under the crusher "
+              "(sector %d) - too late to back out, on", InWayName(&found), found.at.x, found.at.y,
+              crusher_sector);
+        crusher_pushing = true;
+    }
+
+    // Backed out from under a crusher, at the spot and stopped, or long
+    // enough on the way there: the route to the goal again, the crusher
+    // waited for there (UpdateCrusher).
+    if (crusher_backing && ((Distance(at, crusher_back_to) < CRUSHER_BACK_ARRIVE
+                             && status.speed < ARRIVE_SPEED)
+                            || status.tics - crusher_back_since > CRUSHER_BACK_TICS))
+    {
+        M_snprintf(text, sizeof(text), "backed out from under the crusher %.1f s, %s (%.0f,%.0f)",
+                   (double) (status.tics - crusher_back_since) / TICRATE,
+                   Distance(at, crusher_back_to) < CRUSHER_BACK_ARRIVE ? "at" : "on the way to",
+                   crusher_back_to.x, crusher_back_to.y);
+
+        if (!Replan(at, text))
+        {
+            return status.state;
+        }
+    }
 
     // Wiggling off a spot it got stuck at: nothing else meanwhile.
     if (wiggling)
@@ -4160,6 +4509,13 @@ k_navstate_t K_Nav_Tick(void)
         char standing[64];
         boolean step;
         int level;
+
+        // Held up running under a crusher: back out of it, no step aside.
+        if (crusher_run >= 0)
+        {
+            StartCrusherBack(at, &pose, NULL);
+            return status.state;
+        }
 
         // Held off the spot in front of the line, but near it: good enough,
         // as after APPROACH_TICS.
@@ -4274,6 +4630,7 @@ void K_Nav_Reset(void)
     dry_point = -1;
     jump_hold = -1;
     crusher_run = -1;
+    crusher_backing = false;
     spare_item = -1;
     spare_tried = -1;
     spare_walked_next = 0;
@@ -4606,6 +4963,7 @@ void K_Nav_Clear(void)
     dry_point = -1;
     jump_hold = -1;
     crusher_run = -1;
+    crusher_backing = false;
     unstick_tics = 0;
     wiggling = false;
     escaping = false;

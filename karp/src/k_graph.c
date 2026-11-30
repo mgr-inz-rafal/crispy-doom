@@ -3721,6 +3721,28 @@ int K_Graph_IsCrusher(int sector)
     return sector >= 0 && sector < numsectors && CrusherOf(&sectors[sector]) != NULL;
 }
 
+int K_Graph_BoxUnderCrusher(k_vec2_t at)
+{
+    int dx, dy;
+
+    for (dx = -1; dx <= 1; ++dx)
+    {
+        for (dy = -1; dy <= 1; ++dy)
+        {
+            const subsector_t *subsector =
+                R_PointInSubsector((fixed_t) ((at.x + dx * PLAYER_RADIUS) * FRACUNIT),
+                                   (fixed_t) ((at.y + dy * PLAYER_RADIUS) * FRACUNIT));
+
+            if (CrusherOf(subsector->sector) != NULL)
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 // T_MoveCeiling and T_MovePlane, a tic at a time: down to the bottom, a
 // crushAndRaise back at CEILSPEED (it crawls at an eighth while it crushes
 // something), up to the top, and down again.

@@ -346,6 +346,11 @@ int K_Graph_MovingSector(void);
 // in stasis it does nothing).
 int K_Graph_IsCrusher(int sector);
 
+// Whether the player's box at `at` reaches under such a crusher: the
+// sector under its middle, its corners or the middles of its sides (the
+// engine crushes what the box puts under the ceiling).
+int K_Graph_BoxUnderCrusher(k_vec2_t at);
+
 // Whether a crusher's ceiling stays the player's height or more over its
 // floor through tics `from` to `to` from now, as T_MoveCeiling moves it;
 // whether the sector's is now, if no crusher holds it.

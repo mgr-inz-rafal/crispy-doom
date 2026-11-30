@@ -128,6 +128,11 @@ void K_Items_Sweep(int on);
 // up is worth a detour, and a sweep (k_items.c: EXPLORE_WORTH).
 void K_Items_Explore(int on);
 
+// Set by the brain while a trap lies on the way that the player is not in
+// shape for (k_brain.c: TRAP_*): health is worth any detour, as at LOW in a
+// fight - where there is any unguarded.
+void K_Items_TrapAhead(int on);
+
 // Whether radiation suits are left lying for now: one worn (or
 // invulnerability) has more than 10 s left, and the brain does not sweep -
 // a suit picked up then would throw that time away (k_items.c: SUIT_NEXT).

@@ -215,6 +215,25 @@ int K_Map_BlocksNear(k_vec2_t min, k_vec2_t max, int *found, int max_found);
 // The local player's position and facing. Returns 0 when not in a level.
 int K_Map_GetPlayer(k_pose_t *pose);
 
+// A thing in the player's way (K_Map_ThingInWay): where, how far along the
+// way, and what (a mobjtype_t).
+typedef struct
+{
+    k_vec2_t at;
+    double along;
+    int type;
+} k_inway_t;
+
+// The first live solid thing but the player - a monster, a barrel - in the
+// way of the player's box along the line through points[0] to
+// points[count - 1]: its centre within its radius, the player's and `clear`
+// of the line, `awake` more for a monster after someone (it moves while the
+// player goes), not behind points[0] (at the player's back), and at a
+// height to meet a player on `floor` (not up on a ledge beside the way, nor
+// flying over the player's head). Returns 1 and fills *found, else 0.
+int K_Map_ThingInWay(const k_vec2_t *points, int count, double floor, double clear,
+                     double awake, k_inway_t *found);
+
 #ifdef __cplusplus
 }
 #endif

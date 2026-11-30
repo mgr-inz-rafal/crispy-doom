@@ -477,6 +477,23 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 #define REST_QUIET (5 * TICRATE)
 #define REST_MOST (30 * TICRATE)
 
+// Traps (UpdateTrap): a line on the way that opens a cage with monsters shut
+// in (K_Specials_LineCages) - a walk-over line the route crosses, or the
+// switch or line the goal on top works - one of them tough (not the small
+// fry), is sprung only in good shape: the pack it lets out no more than
+// TRAP_SHARE of the player's health and armour (K_Combat_Means; as
+// k_combat.c's OUTMATCH_SHARE, it would not outmatch the player). Short of
+// that, health is worth any detour (K_Items_TrapAhead) where any is to be
+// had unguarded; with none, the trap is sprung all the same (the user,
+// MADDOOM E3M6: the yellow key room's threshold, line 321, lowers the walls
+// of two closets with a baron each - crossed at 35 health, both let out
+// beside the bot, which died). Looked at every TRAP_TICS; off the way for
+// less than TRAP_HOLD (a fall back, an item on the way), still ahead.
+#define TRAP_SHARE 0.5
+#define TRAP_TICS 17
+#define TRAP_HOLD (10 * TICRATE)
+#define TRAP_CAGES 8
+
 // A way back (the user, Doom II MAP15: teleported into the tower room, the
 // stairs out are built by a switch beside the landing - better pressed before
 // the fight than in it): brought somewhere by a teleporter, with monsters
@@ -844,6 +861,9 @@ static int dashing = -1;                // the item fights are broken off for
 static boolean dash_held;               // its dash stopped for a monster close
 static boolean dash_fought;             // by (DASH_FREE), and a fight begun
 static int run_waited = -1;             // the item whose run waited, logged
+static int trap_line = -1;              // the trap on the way the player is not
+                                        // in shape for (TRAP_*), -1 for none
+static int trap_seen;                   // when a trap was last seen on the way
 static int *item_skip;                  // per item: not looked at before this
 static int item_skip_size;
 static k_vec2_t hold_at;                // where the player has kept near, and
@@ -5739,6 +5759,124 @@ static boolean RunWaits(const goal_t *goal, const k_item_t *item)
     return area >= 0;
 }
 
+// What springing a line's trap lets out (K_Specials_LineCages): the cost
+// in health of the monsters shut in its cages, how many, and the costliest
+// one's kind (-1 for none).
+static double LineTrap(int line, int *count, int *kind)
+{
+    int cages[TRAP_CAGES];
+    int n = K_Specials_LineCages(line, cages, TRAP_CAGES), i;
+    double danger = 0.0;
+
+    *count = 0;
+    *kind = -1;
+
+    for (i = 0; i < n; ++i)
+    {
+        int c, k;
+
+        danger += K_Combat_CageDanger(cages[i], NULL, &c, &k);
+        *count += c;
+
+        if (k >= 0 && (*kind < 0 || K_Combat_KindCost(k) > K_Combat_KindCost(*kind)))
+        {
+            *kind = k;
+        }
+    }
+
+    return danger;
+}
+
+// A trap on the way the player is not in shape for (TRAP_*): health first,
+// where there is any. Logged as it is met, and as the player is in shape or
+// it is sprung.
+static void UpdateTrap(void)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    const goal_t *goal = depth > 0 ? &goals[depth - 1] : NULL;
+    double danger = 0.0, means;
+    int line = -1, count = 0, kind = -1, r;
+    char name[64];
+
+    if (leveltime % TRAP_TICS != 0)
+    {
+        return;
+    }
+
+    if (goal != NULL && goal->type == GOAL_TRIGGER && goal->planned && goal->chosen.line >= 0
+     && (danger = LineTrap(goal->chosen.line, &count, &kind)) > 0.0)
+    {
+        line = goal->chosen.line;
+    }
+
+    for (r = SDL_max(nav->route_cell, 0);
+         line < 0 && nav->state == K_NAV_DRIVING && path != NULL && r < path->num_cells - 1; ++r)
+    {
+        int l = K_Graph_Get()->portals[path->portals[r]].line;
+
+        if (l >= 0 && K_Specials_WalkOver(K_Specials_LineSpecial(l))
+         && (danger = LineTrap(l, &count, &kind)) > 0.0)
+        {
+            line = l;
+        }
+    }
+
+    means = K_Combat_Means();
+
+    // Off the way for a while (a fall back, an item on the way) it is still
+    // the trap ahead.
+    if (line < 0 && trap_line >= 0 && leveltime - trap_seen < TRAP_HOLD)
+    {
+        int cages[TRAP_CAGES];
+
+        if (K_Specials_LineCages(trap_line, cages, TRAP_CAGES) > 0)
+        {
+            return;
+        }
+    }
+
+    if (line >= 0)
+    {
+        trap_seen = leveltime;
+    }
+
+    if (line < 0 || kind < 0 || K_Combat_Weak(kind) || danger <= TRAP_SHARE * means)
+    {
+        if (trap_line >= 0)
+        {
+            int cages[TRAP_CAGES];
+
+            K_Log(K_LOG_BRAIN, K_LOG_INFO, "the trap at line %d: %s", trap_line,
+                  line == trap_line ? "in shape for it now"
+                  : K_Specials_LineCages(trap_line, cages, TRAP_CAGES) == 0
+                  ? "sprung, or nothing shut in any more" : "no longer on the way");
+            trap_line = -1;
+            K_Items_TrapAhead(0);
+        }
+
+        return;
+    }
+
+    if (trap_line != line)
+    {
+        name[0] = '\0';
+
+        if (goal != NULL)
+        {
+            GoalName(goal, name, sizeof(name));
+        }
+
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: line %d on the way springs a trap - %d monster%s shut "
+              "in, the %s the worst, %.0f health at risk against %.0f of health and armour: "
+              "health first, where there is any", name, line, count, count == 1 ? "" : "s",
+              K_Combat_KindName(kind), danger, means);
+        trap_line = line;
+        K_Items_TrapAhead(1);
+        item_check_tic = 0;
+    }
+}
+
 // Fleeing, and dashes: while the goal on top is an item worth
 // breaking a fight off for (k_items.h: urgent) - health when LOW or
 // CRITICAL, and ammo when ammo is LOW or firepower CRITICAL, wherever it is
@@ -6888,6 +7026,8 @@ void K_Brain_Reset(void)
     dash_held = false;
     dash_fought = false;
     run_waited = -1;
+    trap_line = -1;
+    K_Items_TrapAhead(0);
     hold_since = 0;
     hold_at.x = hold_at.y = 1.0e9;
     last_known = false;
@@ -7022,6 +7162,7 @@ void K_Brain_Tick(void)
 
     UpdatePassing();
     UpdateEscape();
+    UpdateTrap();
     UpdateSweep();
     UpdateExit();
     UpdateExplore();

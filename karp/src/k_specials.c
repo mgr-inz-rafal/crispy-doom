@@ -11,8 +11,10 @@
 
 #include "SDL.h"
 
+#include "d_loop.h"
 #include "doomdata.h"
 #include "doomstat.h"
+#include "m_bbox.h"
 #include "p_local.h"
 #include "r_state.h"
 
@@ -35,6 +37,35 @@ typedef struct
 static pair_t *pairs;
 static int num_pairs;
 static int pairs_capacity;
+
+// Per line, its range in mover_sectors: the sectors it moves (no manual
+// door's: K_Specials_LineCages).
+static int *mover_first;
+static int *mover_count;
+static int *mover_sectors;
+
+// Cages (K_Specials_Cage): the level's sectors joined where a monster can
+// get from one to the next - over a two-sided line that does not block
+// monsters, between sectors open now (ceiling CAGE_OPEN or more over floor,
+// and so the opening between them), or a door a monster opens by itself
+// (p_switch.c lets monsters work 1 and 32 to 34, never a secret line) -
+// make groups. A group of at most CAGE_SECTORS, CAGE_SPAN across at most,
+// that the player is not in, is a cage: what is shut in it stays there till
+// a line opens a sector shut on its edge - a monster closet (MADDOOM's
+// E3M6: a baron on each of two medikits, behind sectors 56 and 57, zero
+// high, which walk-over line 321, the yellow key room's threshold, lowers).
+// Steps are no matter: a monster floats over them, or comes round. Worked
+// out again at most once a tic, as it is asked for.
+#define CAGE_OPEN (24 * FRACUNIT)
+#define CAGE_SECTORS 8
+#define CAGE_SPAN (768 * FRACUNIT)
+
+static boolean *monster_door;   // per sector: a door a monster opens itself
+static fixed_t (*sector_box)[4];    // per sector: its bounding box (BOXTOP...)
+static int *cage_root;          // per sector: its group, union-find
+static int *cage_size;          // per root: sectors in the group
+static fixed_t (*cage_box)[4];  // per root: the group's bounding box
+static int cage_tic = -1;       // gametic they were worked out for
 
 static void AddPair(int sector, int line)
 {
@@ -183,6 +214,230 @@ void K_Specials_Build(void)
 
     free(fill);
     free(visited);
+
+    // Per line, the sectors it moves (a manual door's opens the way in
+    // itself: no cage's edge).
+    free(mover_first);
+    free(mover_count);
+    free(mover_sectors);
+    mover_first = calloc(SDL_max(numlines, 1), sizeof(int));
+    mover_count = calloc(SDL_max(numlines, 1), sizeof(int));
+    mover_sectors = malloc(SDL_max(num_pairs, 1) * sizeof(int));
+
+    for (k = 0; k < num_pairs; ++k)
+    {
+        ++mover_count[pairs[k].line];
+    }
+
+    for (i = 1; i < numlines; ++i)
+    {
+        mover_first[i] = mover_first[i - 1] + mover_count[i - 1];
+    }
+
+    memset(mover_count, 0, SDL_max(numlines, 1) * sizeof(int));
+
+    for (k = 0; k < num_pairs; ++k)
+    {
+        if (!K_Specials_ManualDoor(lines[pairs[k].line].special))
+        {
+            int line = pairs[k].line;
+
+            mover_sectors[mover_first[line] + mover_count[line]++] = pairs[k].sector;
+        }
+    }
+
+    // What cages are made of.
+    free(monster_door);
+    free(sector_box);
+    free(cage_root);
+    free(cage_size);
+    free(cage_box);
+    monster_door = calloc(count, sizeof(*monster_door));
+    sector_box = malloc(count * sizeof(*sector_box));
+    cage_root = malloc(count * sizeof(int));
+    cage_size = malloc(count * sizeof(int));
+    cage_box = malloc(count * sizeof(*cage_box));
+    cage_tic = -1;
+
+    for (s = 0; s < numsectors; ++s)
+    {
+        M_ClearBox(sector_box[s]);
+    }
+
+    for (i = 0; i < numlines; ++i)
+    {
+        const line_t *line = &lines[i];
+        const sector_t *side[2] = { line->frontsector, line->backsector };
+
+        for (k = 0; k < 2; ++k)
+        {
+            if (side[k] != NULL)
+            {
+                s = (int) (side[k] - sectors);
+                M_AddToBox(sector_box[s], line->v1->x, line->v1->y);
+                M_AddToBox(sector_box[s], line->v2->x, line->v2->y);
+            }
+        }
+
+        if (line->backsector != NULL && !(line->flags & ML_SECRET)
+         && (line->special == 1 || line->special == 32 || line->special == 33
+             || line->special == 34))
+        {
+            monster_door[line->backsector - sectors] = true;
+        }
+    }
+}
+
+static int CageRoot(int sector)
+{
+    while (cage_root[sector] != sector)
+    {
+        cage_root[sector] = cage_root[cage_root[sector]];
+        sector = cage_root[sector];
+    }
+
+    return sector;
+}
+
+static boolean CageOpen(const sector_t *sector)
+{
+    return sector->ceilingheight - sector->floorheight >= CAGE_OPEN
+        || monster_door[sector - sectors];
+}
+
+static void BuildCages(void)
+{
+    int i, s;
+
+    if (cage_tic == gametic || cage_root == NULL)
+    {
+        return;
+    }
+
+    cage_tic = gametic;
+
+    for (s = 0; s < numsectors; ++s)
+    {
+        cage_root[s] = s;
+    }
+
+    for (i = 0; i < numlines; ++i)
+    {
+        const line_t *line = &lines[i];
+        const sector_t *front = line->frontsector, *back = line->backsector;
+        int a, b;
+
+        if (back == NULL || front == back || (line->flags & ML_BLOCKMONSTERS)
+         || !CageOpen(front) || !CageOpen(back)
+         || (!monster_door[front - sectors] && !monster_door[back - sectors]
+             && SDL_min(front->ceilingheight, back->ceilingheight)
+                - SDL_max(front->floorheight, back->floorheight) < CAGE_OPEN))
+        {
+            continue;
+        }
+
+        a = CageRoot((int) (front - sectors));
+        b = CageRoot((int) (back - sectors));
+
+        if (a != b)
+        {
+            cage_root[a] = b;
+        }
+    }
+
+    for (s = 0; s < numsectors; ++s)
+    {
+        cage_size[s] = 0;
+        M_ClearBox(cage_box[s]);
+    }
+
+    for (s = 0; s < numsectors; ++s)
+    {
+        int root = CageRoot(s);
+
+        ++cage_size[root];
+        M_AddToBox(cage_box[root], sector_box[s][BOXLEFT], sector_box[s][BOXBOTTOM]);
+        M_AddToBox(cage_box[root], sector_box[s][BOXRIGHT], sector_box[s][BOXTOP]);
+    }
+}
+
+int K_Specials_Cage(int sector)
+{
+    const mobj_t *player = players[consoleplayer].mo;
+    int root;
+
+    if (sector < 0 || sector >= numsectors || cage_root == NULL)
+    {
+        return -1;
+    }
+
+    BuildCages();
+    root = CageRoot(sector);
+
+    return cage_size[root] <= CAGE_SECTORS
+        && cage_box[root][BOXRIGHT] - cage_box[root][BOXLEFT] <= CAGE_SPAN
+        && cage_box[root][BOXTOP] - cage_box[root][BOXBOTTOM] <= CAGE_SPAN
+        && (player == NULL || CageRoot((int) (player->subsector->sector - sectors)) != root)
+           ? root : -1;
+}
+
+// Adds a cage to the list, once.
+static int AddCage(int cage, int *cages, int count, int max)
+{
+    int i;
+
+    for (i = 0; i < count && cages[i] != cage; ++i)
+    {
+    }
+
+    if (cage < 0 || i < count || count >= max)
+    {
+        return count;
+    }
+
+    cages[count] = cage;
+    return count + 1;
+}
+
+int K_Specials_LineCages(int line, int *cages, int max)
+{
+    int count = 0, k, i;
+
+    if (line < 0 || line >= numlines || mover_first == NULL || lines[line].special == 0)
+    {
+        return 0;
+    }
+
+    for (k = mover_first[line]; k < mover_first[line] + mover_count[line]; ++k)
+    {
+        const sector_t *sector = &sectors[mover_sectors[k]];
+        double floor, ceiling;
+
+        if (CageOpen(sector)
+         || !K_Specials_MoverTarget(line, mover_sectors[k], &floor, &ceiling)
+         || (ceiling - floor) * FRACUNIT < CAGE_OPEN)
+        {
+            continue;
+        }
+
+        // Opened, it joins what lies round it: its own group, and those
+        // over each of its lines a monster can cross.
+        count = AddCage(K_Specials_Cage(mover_sectors[k]), cages, count, max);
+
+        for (i = 0; i < sector->linecount; ++i)
+        {
+            const line_t *edge = sector->lines[i];
+            const sector_t *other = edge->frontsector == sector ? edge->backsector
+                                                                : edge->frontsector;
+
+            if (other != NULL && other != sector && !(edge->flags & ML_BLOCKMONSTERS))
+            {
+                count = AddCage(K_Specials_Cage((int) (other - sectors)), cages, count, max);
+            }
+        }
+    }
+
+    return count;
 }
 
 k_trigger_t K_Specials_ExitTrigger(int special, int *secret)

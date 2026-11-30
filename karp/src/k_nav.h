@@ -78,6 +78,9 @@ typedef struct
                                 // tic and where it was, over ~1 second
     k_navaction_t action;
     int action_line;        // the line it uses, -1 if none
+    int crusher_blocked;    // waiting at a crusher for something in the way
+                            // of the run under it to go, or backing out
+                            // from under one for that
     char action_text[96];   // e.g. "door at line 151: waiting"
     char problem[200];      // K_NAV_FAILED: why
     int blocked;            // K_NAV_FAILED: the way shut on the way, e.g. a
