@@ -70,7 +70,9 @@ typedef struct
                             // at least, with those beside it), a weapon the
                             // player lacks, and the ammo for a strong weapon
                             // while firepower is LOW or CRITICAL (any, while
-                            // ammo is LOW), from ammo, a weapon or a backpack
+                            // ammo is LOW), from ammo, a weapon or a backpack;
+                            // a radiation suit, the floors ahead taking too
+                            // much of the health (K_Items_FloorsAhead)
     int escape;             // urgent, and worth leaving a fight for however
                             // far: the health, when LOW or CRITICAL, the
                             // ammo when ammo is LOW or firepower CRITICAL,
@@ -88,8 +90,9 @@ typedef struct
                             // POWER_REACH), and in the sweep before the
                             // exit gone for through any number of fixes
                             // (k_brain.c: CHAIN_MOST)
-    int suit;             // a radiation suit: the brain also weighs it by
-                            // the floors it would keep out on the way on
+    int suit;               // a radiation suit: the brain weighs it only by
+                            // the floors it would keep out on the way on;
+                            // never swept
     int spare;              // a radiation suit left lying for now
                             // (K_Items_SuitPaced): worth nothing, and gone
                             // round on the way where there is room (k_nav.c)
@@ -103,8 +106,10 @@ typedef struct
                             // for through monsters; with a boss, run for
     int swept;              // it goes on to the next level and the player is
                             // short of it (k_items.c: SWEEP_STOCK): health,
-                            // armour, ammo, a weapon, a backpack - worth a
-                            // long way while the brain sweeps before the exit
+                            // armour, ammo, a weapon, a backpack (and for an
+                            // explorer what it picks up, but a radiation
+                            // suit) - worth a long way while the brain
+                            // sweeps before the exit
     int by_exit;            // it lies by a walk-over exit line
                             // (K_Specials_ByExitLine): not gone for, nor
                             // swept for - the player may run on over the line
@@ -125,7 +130,8 @@ void K_Items_Tick(void);
 void K_Items_Sweep(int on);
 
 // -karpattitude explorer: every power-up and weapon the player would pick
-// up is worth a detour, and a sweep (k_items.c: EXPLORE_WORTH).
+// up is worth a detour, and a sweep (k_items.c: EXPLORE_WORTH) - but a
+// radiation suit, only for the floors it keeps out (k_brain.c: SUIT_GAIN).
 void K_Items_Explore(int on);
 
 // Set by the brain while a trap lies on the way that the player is not in
@@ -133,9 +139,14 @@ void K_Items_Explore(int on);
 // fight - where there is any unguarded.
 void K_Items_TrapAhead(int on);
 
+// Set by the brain while the floors that hurt on the way would take too much
+// of the health (k_brain.c: FLOORS_SHARE): health is worth any detour, as
+// before a trap, and a radiation suit is urgent.
+void K_Items_FloorsAhead(int on);
+
 // Whether radiation suits are left lying for now: one worn (or
-// invulnerability) has more than 10 s left, and the brain does not sweep -
-// a suit picked up then would throw that time away (k_items.c: SUIT_NEXT).
+// invulnerability) has more than 10 s left - a suit picked up then would
+// throw that time away (k_items.c: SUIT_NEXT).
 int K_Items_SuitPaced(void);
 
 // How many items lying about are worth a sweep (swept) from where the

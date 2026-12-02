@@ -152,7 +152,9 @@
 // lying unguarded in rooms cleared before): while monsters are left, health
 // below 100, an item giving URGENT_HEALTH at least with those beside it pays
 // for HEALTH_REACH of detour at least, less the more it is guarded; when LOW
-// or CRITICAL, any detour at all, unguarded.
+// or CRITICAL, any detour at all, unguarded - as before a trap the player is
+// not in shape for (K_Items_TrapAhead), or floors that hurt ahead taking too
+// much of the health (K_Items_FloorsAhead), monsters left or not.
 #define HEALTH_REACH 1024.0
 
 // An invulnerability sphere (the user: grab it when preparing for tough
@@ -188,7 +190,8 @@
 // EXPLORE_REACH of detour at least, less the more it is guarded, none from
 // ROOM_DANGER; swept for before the exit as what goes on to the next level
 // is (SWEEP_UNITS). Not the invulnerability sphere but in the sweep: kept
-// for a hard fight till then.
+// for a hard fight till then. Not a radiation suit: kept for the floors it is
+// for (SUIT_NEXT).
 #define EXPLORE_WORTH 10.0
 #define EXPLORE_REACH 1536.0
 
@@ -199,8 +202,12 @@
 // a suit is worth nothing while the one worn - or invulnerability, as
 // K_Map_SuitTics counts it - has more than SUIT_NEXT left, and is left lying
 // (spare: gone round on the way, k_nav.c); worth its usual again once less is
-// left. In the sweep before the exit, every one (the user: grab them all
-// then). Still swept: the sweep comes for them.
+// left - in the sweep before the exit too. Never swept, nor gone for for its
+// worth: only for what going on by it saves (k_brain.c: SUIT_GAIN; the user,
+// MADDOOM E3M5: suits picked up with no floor ahead wore off before the
+// nukage they lay by). Its worth stands for its guards (reach), and a suit
+// gone for stays wanted while it has some. Urgent - a dash in a fight - with
+// the floors ahead taking too much of the health (K_Items_FloorsAhead).
 #define SUIT_NEXT (10 * TICRATE)
 
 // Health is worth breaking a fight off for when CRITICAL only if it gives
@@ -297,6 +304,8 @@ static boolean sweep;              // the brain sweeps before the exit
 static boolean explore;             // -karpattitude explorer (EXPLORE_WORTH)
 static boolean trap_ahead;          // a trap on the way, the player not in shape
                                     // for it (K_Items_TrapAhead)
+static boolean floors_ahead;        // floors that hurt on the way, too much of the
+                                    // health (K_Items_FloorsAhead)
 static boolean suit_paced;          // suits left lying for now (SUIT_NEXT)
 
 // P_GiveAmmo's clip sizes, and what a round of each is worth: clip,
@@ -961,9 +970,10 @@ static boolean Urgent(const player_t *player, const entry_t *entry,
             return (WeaponItem(entry->sprite, &weapon) && !player->weaponowned[weapon])
                 || entry->running_out;
 
-        // In a hard fight, an invulnerability sphere.
+        // In a hard fight, an invulnerability sphere; a radiation suit, the
+        // floors ahead taking too much of the health (K_Items_FloorsAhead).
         case K_ITEM_POWER:
-            return entry->sprite == SPR_PINV;
+            return entry->sprite == SPR_PINV || (entry->sprite == SPR_SUIT && floors_ahead);
 
         default:
             return false;
@@ -1016,7 +1026,7 @@ void K_Items_Tick(void)
     health_reach = condition->health == K_NEED_CRITICAL ? REACH_ANY : REACH_MOST;
     armour_weight = condition->health != K_NEED_OK ? 2.0 : 1.0;
     ammo_weight = condition->ammo == K_NEED_LOW ? 3.0 : 1.0;
-    suit_paced = !sweep && K_Map_SuitTics() > SUIT_NEXT;
+    suit_paced = K_Map_SuitTics() > SUIT_NEXT;
 
     for (i = 0; i < num_entries; ++i)
     {
@@ -1031,8 +1041,9 @@ void K_Items_Tick(void)
         item->worth = item->present && !item->spare
                     ? ExploreWorth(player, entry, Worth(player, entry, fights || sweep)) : 0.0;
         carried = item->present ? ExploreWorth(player, entry, Worth(player, entry, true)) : 0.0;
-        item->swept = Swept(player, entry, carried)
-                   || (explore && carried > 0.0 && Collected(player, entry));
+        item->swept = entry->sprite != SPR_SUIT
+                   && (Swept(player, entry, carried)
+                       || (explore && carried > 0.0 && Collected(player, entry)));
         entry->running_out = item->worth > 0.0
                           && RunningOut(player, entry, condition->ammo == K_NEED_LOW);
         item->beats = item->worth > 0.0 && BeatsWith(player, entry);
@@ -1178,10 +1189,10 @@ void K_Items_Tick(void)
                                                * (1.0 - item->danger / ROOM_DANGER));
         }
         else if (item->danger < ROOM_DANGER && item->kind == K_ITEM_HEALTH
-              && (fights || trap_ahead) && player->health < 100
+              && (fights || trap_ahead || floors_ahead) && player->health < 100
               && item->together >= URGENT_HEALTH)
         {
-            item->reach = condition->health != K_NEED_OK || trap_ahead
+            item->reach = condition->health != K_NEED_OK || trap_ahead || floors_ahead
                         ? REACH_ANY
                         : SDL_max(item->reach,
                                   HEALTH_REACH * (1.0 - item->danger / ROOM_DANGER));
@@ -1255,6 +1266,11 @@ void K_Items_Explore(int on)
 void K_Items_TrapAhead(int on)
 {
     trap_ahead = on;
+}
+
+void K_Items_FloorsAhead(int on)
+{
+    floors_ahead = on;
 }
 
 int K_Items_SuitPaced(void)

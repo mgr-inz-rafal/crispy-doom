@@ -52,7 +52,14 @@
 #include "k_sight.h"
 #include "k_specials.h"
 
-#define MAX_GOALS 8
+// The goal stack: a chain of fixes (goals pushed for what blocks the one
+// below: Allowed) no deeper than MAX_FIXES; the rest of MAX_GOALS is room for
+// what goes on top of a full chain - an item, a place, a fall back, a click
+// (the user, MADDOOM E3M6: the red key's chain of switches filled all 8, and
+// at 34 health, the way on taking 28 of it off the nukage, no medikit nor
+// suit could be gone for - none was even looked at - and the bot died there).
+#define MAX_GOALS 12
+#define MAX_FIXES 8
 #define MAX_FAILED 32
 #define MAX_CANDIDATES 64
 #define MAX_TRIED 16
@@ -407,7 +414,8 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // DAMAGE_WAY units of detour, as the pathfinder counts them; and health is
 // gone for only when they take no more than HEALTH_NET of what it gives
 // (the user: on levels with large pools of nukage, stimpacks chased across
-// it cost more health than they gave).
+// it cost more health than they gave), and no item when they would take
+// FLOORS_SHARE of the health left or more.
 #define DAMAGE_WAY 100.0
 #define HEALTH_NET 0.5
 
@@ -533,8 +541,44 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // 24 s); MAP24's suit by the nukage run below the ledge saves 768, and the
 // bot keeps 100 health through it (70 without). Not while suits are left
 // lying (K_Items_SuitPaced: one worn has more than 10 s left - a suit's
-// worth then is nothing, and the goal for it would go at once).
+// worth then is nothing, and the goal for it would go at once). That is the
+// only way a suit is gone for - never for its worth as any item, in the
+// sweep neither (the user, MADDOOM E3M5: one 72 off picked up with no floor
+// that hurts ahead, worn out in a fight, and the way to the exit 98 s later
+// crossed 43 health of nukage; the suits lie by the floors they are for).
 #define SUIT_GAIN 500.0
+
+// A suit worn that the way on needs (UpdateSuitHurry: it keeps out more than
+// SUIT_GAIN, the way and the floors counted, of the same way with none -
+// not invulnerability): the way is gone on, nothing off it meanwhile - an
+// item or a place more than SUIT_DETOUR out of the way is not looked at, and
+// one gone for already is dropped, but for what goes first (GoesFirst) and an
+// item worth more than the suit keeps out (HurryExempt: run out for it, no
+// more is lost than that; E4M2, a soulsphere 2664 off while the way to line
+// 381 needed the suit for 2612, never gone for) - the time it lasts is for the
+// floors (the user, MADDOOM E3M5: the suit taken for
+// the nukage pit on the way to switch 1136, then a shotgun 772 out of the
+// way, a chaingun 1405 and a secret 12154, 35 s of them - it wore off in the
+// pit, in a fight). Over once it keeps out SUIT_HURRY_OFF or less (E3M5: with
+// 15 s left the saving went up and down by 500, and a secret was dropped and
+// gone for again every second); one dropped is not looked at again for
+// ITEM_SKIP_TICS.
+#define SUIT_DETOUR 256.0
+#define SUIT_HURRY_OFF 250.0
+
+// Floors that hurt ahead (UpdateFloorsAhead): the way left taking more than
+// FLOORS_SHARE of the health left - as the pathfinder judges it deadly
+// (k_path.c: HEALTH_SHARE), with no dry way found - health is worth any
+// detour, where any is to be had unguarded (K_Items_FloorsAhead, as for a
+// trap), and a suit any saving at all, looked at in a fight too and a dash
+// in one (k_items.h: urgent), gone for as health is - not dropped for it but
+// at CRITICAL ("health goes first") - the user, MADDOOM E3M6: at 34 health the bot
+// went on to switch 598, "about 28 health off floors that hurt", past a suit
+// lying by the way in the nukage, met lost souls there and died to the
+// floor. Over below FLOORS_OFF. Looked at every TRAP_TICS while a route is
+// followed and goes over such a floor.
+#define FLOORS_SHARE 0.5
+#define FLOORS_OFF 0.4
 
 // Held up by a barrel where the map shows room to pass (the user, E1M5:
 // barrels in a doorway held the bot for seconds before it squeezed past):
@@ -616,7 +660,12 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // there is left to do and has a way, however far (E1M2: begun 339 off the
 // exit, a drop of 88 on the way there left every place behind out of
 // reach); over when none is left, after EXPLORE_MOST, or with nothing new
-// reached for EXPLORE_STALL. Places and items are looked for every tic
+// reached for EXPLORE_STALL. No place whose floors and monsters on the way
+// - its own area's too - would take PLACE_HEALTH_SHARE of the health left or
+// more, however wide its reach (the user, MADDOOM E3M5: the suit worn out, at
+// 74 health the bot went for the secret in sector 146 through 19 health of
+// nukage and 32 of demons, "9065 units out of the way", and came out at 22).
+// Places and items are looked for every tic
 // within SWEEP_HOLD of the exit, not every second, and places while passing
 // a lift too (PASS_TICS): the level is not left for want of a look (E1M2:
 // the lift ridden for an area kept the sweep off for 7 s, and the exit was
@@ -639,6 +688,7 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 #define PLACE_TRIES 3
 #define EXPLORE_MOST (15 * 60 * TICRATE)
 #define EXPLORE_STALL (2 * 60 * TICRATE)
+#define PLACE_HEALTH_SHARE 0.5
 #define MAX_BOSSES 8
 
 typedef enum
@@ -823,6 +873,8 @@ static k_path_t scratch;
 static k_path_t probe;              // routes looked at while scratch is in use
 static k_path_t fix_probe;          // routes to and from a fix an item is behind
 static k_path_t out_probe;          // the way out of a goal's spot (WayOut)
+static k_path_t suit_probe;         // the way left with and without a suit (SuitHurry)
+static k_path_t floors_probe;       // the floors on the way left (UpdateFloorsAhead)
 
 // Sectors whose fix left a way out shut (OUT_FUTILE): till when, how often.
 static struct
@@ -864,6 +916,13 @@ static int run_waited = -1;             // the item whose run waited, logged
 static int trap_line = -1;              // the trap on the way the player is not
                                         // in shape for (TRAP_*), -1 for none
 static int trap_seen;                   // when a trap was last seen on the way
+static boolean floors_ahead;            // the floors on the way would take too
+                                        // much of the health (FLOORS_SHARE)
+static boolean floors_stale;            // not looked at since a detour
+static boolean suit_hurry;              // a suit worn that the way on needs
+                                        // (SUIT_DETOUR), as last looked at
+static double suit_saving;              // what it keeps out of the way on then
+static int suit_tics;                   // the suit's tics left, as last seen
 static int *item_skip;                  // per item: not looked at before this
 static int item_skip_size;
 static k_vec2_t hold_at;                // where the player has kept near, and
@@ -1092,14 +1151,14 @@ static boolean OnStack(goal_type_t type, int param)
 }
 
 // Whether a goal may go on the stack: not one that failed, not one already
-// there (it would wait for itself), and not too deep. While fixes_stacked,
-// one already there counts: a detour on is measured through the fixes
-// pushed for it (ConsiderItems).
+// there (it would wait for itself), and not too deep (MAX_FIXES). While
+// fixes_stacked, one already there counts: a detour on is measured through
+// the fixes pushed for it (ConsiderItems).
 static boolean fixes_stacked;
 
 static boolean Allowed(goal_type_t type, int param)
 {
-    return depth < MAX_GOALS && !IsFailed(type, param)
+    return depth < MAX_FIXES && !IsFailed(type, param)
         && (fixes_stacked || !OnStack(type, param));
 }
 
@@ -3396,7 +3455,7 @@ static void PlanGoal(goal_t *goal)
                       goal->out_sector);
             }
         }
-        else if (!goal->out_checked && depth < MAX_GOALS)
+        else if (!goal->out_checked && depth < MAX_FIXES)
         {
             goal->out_checked = true;
 
@@ -4112,6 +4171,22 @@ static double ItemReach(const k_item_t *item, boolean fighting)
     return item->reach;
 }
 
+// Whether an item is gone for however far while a suit worn is needed on the
+// way on (UpdateSuitHurry): one that goes first (GoesFirst), or one worth more
+// with those beside it than the suit keeps out of the way on (DAMAGE_WAY a
+// health point) - were the suit to run out for it, no more is lost than that.
+static boolean HurryExempt(const k_item_t *item, boolean critical)
+{
+    return GoesFirst(item, critical) || item->together * DAMAGE_WAY > suit_saving;
+}
+
+// The reach, a suit worn that the way on needs (UpdateSuitHurry): SUIT_DETOUR
+// at most, but for one exempt (HurryExempt).
+static double HurryReach(const k_item_t *item, double reach, boolean hurry, boolean critical)
+{
+    return hurry && !HurryExempt(item, critical) ? SDL_min(reach, SUIT_DETOUR) : reach;
+}
+
 // How far a point lies from the route ahead, within ROUTE_AHEAD along it
 // from the player (start), the next waypoint `from`.
 static double RouteDistance(const k_path_t *path, int from, k_vec2_t start, k_vec2_t at)
@@ -4621,6 +4696,123 @@ static boolean SuitDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
     return true;
 }
 
+// Whether the goal on top is a detour - an item or a place gone for off the
+// way of the goal below.
+static boolean DetourOnTop(void)
+{
+    return depth > 0 && (goals[depth - 1].type == GOAL_ITEM || goals[depth - 1].type == GOAL_PLACE);
+}
+
+// A radiation suit worn that the way on needs (SUIT_DETOUR): it keeps out more
+// than SUIT_GAIN of the way and the floors, against the same way with none -
+// the way to the goal under the detours on top (items and places: their way
+// is not the way on; E3M5, the suit picked up on the way to an area, the area
+// gone on to for 34 s), from where the player is to where it was planned to.
+// Those detours more than SUIT_DETOUR out of the way, but for items exempt
+// (HurryExempt), are dropped meanwhile. Looked at every TRAP_TICS, at once when
+// a suit is picked up; logged as it begins and ends. Not looked at again while
+// a detour is on top, but for a suit picked up on it: out on a detour the way
+// back looks like the way on (E3M5, the way to secret 146 by the nukage, the
+// way back to the key needing the suit - the secret dropped, taken up again
+// once back on the way, and dropped again, four times over).
+static void UpdateSuitHurry(void)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    int tics = players[consoleplayer].powers[pw_ironfeet];
+    boolean critical = K_Condition_Get()->health == K_NEED_CRITICAL;
+    boolean hurry = suit_hurry && tics > 0;
+    double suited, bare;
+    k_pose_t player;
+    k_vec2_t start, end;
+    char name[64];
+    int base, drop = -1, i;
+
+    if (tics <= suit_tics && (leveltime % TRAP_TICS != 0 || (tics > 0 && DetourOnTop())))
+    {
+        suit_tics = tics;
+        return;
+    }
+
+    suit_tics = tics;
+
+    // The goal under the detours.
+    for (base = depth - 1;
+         base >= 0 && (goals[base].type == GOAL_ITEM || goals[base].type == GOAL_PLACE); --base)
+    {
+    }
+
+    if (tics > 0 && base >= 0 && K_Map_GetPlayer(&player)
+     && (base < depth - 1 ? goals[base].planned
+                          : nav->state == K_NAV_DRIVING && path != NULL && path->num_points > 0))
+    {
+        start.x = player.x;
+        start.y = player.y;
+        end = base < depth - 1 ? goals[base].chosen.at : path->points[path->num_points - 1];
+        K_Path_Find(&suit_probe, start, player.cell, end);
+        suited = suit_probe.result == K_PATH_FOUND
+               ? suit_probe.length + suit_probe.wait * WAIT_WAY + suit_probe.damage * DAMAGE_WAY
+               : -1.0;
+        K_Path_AssumeSuit(0.0);
+        K_Path_Find(&suit_probe, start, player.cell, end);
+        K_Path_AssumeSuit(-1.0);
+        bare = suit_probe.length + suit_probe.wait * WAIT_WAY + suit_probe.damage * DAMAGE_WAY;
+        hurry = suited >= 0.0 && suit_probe.result == K_PATH_FOUND
+             && bare - suited > (suit_hurry ? SUIT_HURRY_OFF : SUIT_GAIN);
+        suit_saving = hurry ? bare - suited : 0.0;
+
+        if (hurry && !suit_hurry)
+        {
+            K_Log(K_LOG_BRAIN, K_LOG_INFO, "a radiation suit worn, %.0f s left, and the way on "
+                  "needs it - it keeps out %.0f of way and floors that hurt: nothing off the way "
+                  "meanwhile", (double) tics / TICRATE, bare - suited);
+        }
+    }
+
+    if (!hurry && suit_hurry)
+    {
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "the radiation suit: %s", tics > 0
+              ? "the way on no longer needs it" : "worn off");
+    }
+
+    suit_hurry = hurry;
+    suit_saving = hurry ? suit_saving : 0.0;
+
+    // Not a suit gone for itself: the one worn is near its end.
+    for (i = base + 1; hurry && i < depth && drop < 0; ++i)
+    {
+        if (goals[i].detour > SUIT_DETOUR
+         && (goals[i].type == GOAL_PLACE
+             || (!HurryExempt(K_Items_Get(goals[i].param), critical)
+                 && !K_Items_Get(goals[i].param)->suit)))
+        {
+            drop = i;
+        }
+    }
+
+    // Set aside for a while, as one too far for now (ITEM_SKIP_TICS).
+    if (drop >= 0)
+    {
+        GoalName(&goals[drop], name, sizeof(name));
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s dropped - %.0f units out of the way, and the radiation "
+              "suit worn is needed on the way on", name, goals[drop].detour);
+
+        if (goals[drop].type == GOAL_PLACE)
+        {
+            places[goals[drop].param].skip = leveltime + ITEM_SKIP_TICS;
+        }
+        else if (goals[drop].param < item_skip_size)
+        {
+            item_skip[goals[drop].param] = leveltime + ITEM_SKIP_TICS;
+        }
+
+        depth = drop;
+        goals[depth - 1].planned = false;
+        K_Nav_Clear();
+        item_check_tic = 0;
+    }
+}
+
 // Pickups: an item worth a detour - one whose extra way, there
 // and on to where the route goes, is within how far out of its way the
 // player may go for it now (k_items.h) - goes on top of the chain, and
@@ -4631,8 +4823,10 @@ static boolean SuitDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
 // breaking it off for (k_items.h: urgent), within FIGHT_REACH but for
 // health when CRITICAL (UpdateEscape). Out of a fight, an item behind one
 // fix is gone for through it (FIX_WORK). An item the player could not get
-// on from (down in a pit, past a one-way drop) is not gone for. Returns
-// true if one was added.
+// on from (down in a pit, past a one-way drop) is not gone for. A radiation
+// suit only for what going on by it saves (SUIT_GAIN); one worn that the way
+// on needs keeps the rest near the way (SUIT_DETOUR). Returns true if one
+// was added.
 static boolean ConsiderItems(goal_t *goal)
 {
     const k_navstatus_t *nav = K_Nav_GetStatus();
@@ -4648,6 +4842,7 @@ static boolean ConsiderItems(goal_t *goal)
     double remaining_way = 0.0, remaining_damage = 0.0, remaining_cost = 0.0;
     boolean best_fixed = false, best_first = false, best_suit = false, suits = false;
     boolean best_sphere = false;
+    boolean hurry;              // a suit worn that the way on needs (SUIT_DETOUR)
     const k_item_t *chosen;
     k_pose_t player;
     k_vec2_t start, end;
@@ -4751,8 +4946,11 @@ static boolean ConsiderItems(goal_t *goal)
             continue;
         }
 
+        // A suit gone for, floors ahead taking too much of the health, is as
+        // good as health but when CRITICAL (FLOORS_SHARE; E3M6: added and
+        // dropped for health every second, no health gone for in its place).
         if (i == 0 || on->kind == K_ITEM_HEALTH || (!critical && GoesFirst(on, critical))
-         || !EscapeFor(critical, &for_health))
+         || (on->suit && floors_ahead && !critical) || !EscapeFor(critical, &for_health))
         {
             if (!stackable)
             {
@@ -4805,6 +5003,7 @@ static boolean ConsiderItems(goal_t *goal)
     start.x = player.x;
     start.y = player.y;
     end = path->points[path->num_points - 1];
+    hurry = suit_hurry;
 
     if (item_skip_size < K_Items_Count())
     {
@@ -4821,7 +5020,7 @@ static boolean ConsiderItems(goal_t *goal)
         const k_item_t *item = K_Items_Get(i);
         double distance = sqrt((item->at.x - start.x) * (item->at.x - start.x)
                              + (item->at.y - start.y) * (item->at.y - start.y));
-        double reach = ItemReach(item, fighting);
+        double reach = HurryReach(item, ItemReach(item, fighting), hurry, critical);
         double score;
 
         suits |= item->suit && item->present;
@@ -4838,7 +5037,7 @@ static boolean ConsiderItems(goal_t *goal)
             distance = SDL_min(distance, 2.0 * RouteDistance(path, nav->target, start, item->at));
         }
 
-        if (!item->present || item->by_exit || item->under_crusher || reach <= 0.0
+        if (!item->present || item->suit || item->by_exit || item->under_crusher || reach <= 0.0
          || distance > reach
          || leveltime < item_skip[i] || IsFailed(GOAL_ITEM, i) || OnChain(i)
          || (fighting && !item->urgent)
@@ -4871,7 +5070,7 @@ static boolean ConsiderItems(goal_t *goal)
         order_score[k] = score;
     }
 
-    suits &= !fighting && detour_at < 0 && !stacking && !K_Items_SuitPaced();
+    suits &= (!fighting || floors_ahead) && detour_at < 0 && !stacking && !K_Items_SuitPaced();
 
     // The way left as the pathfinder sees it now, with its waits, and the
     // floors that hurt on it; as nav has it if there is none.
@@ -4898,7 +5097,7 @@ static boolean ConsiderItems(goal_t *goal)
     for (k = 0; k < found; ++k)
     {
         const k_item_t *item = K_Items_Get(order[k]);
-        double reach = ItemReach(item, fighting);
+        double reach = HurryReach(item, ItemReach(item, fighting), hurry, critical);
         boolean first = GoesFirst(item, critical);
         boolean stacks = stacking && !(detour_at >= 0 && first);
         boolean sphere = item->invuln && item->escape;
@@ -4917,8 +5116,15 @@ static boolean ConsiderItems(goal_t *goal)
             continue;
         }
 
-        // Health the floors on the way would take most of back: left.
-        if (item->kind == K_ITEM_HEALTH && damage > item->together * HEALTH_NET)
+        // Health the floors on the way would take most of back: left. So is
+        // any item whose floors would take FLOORS_SHARE of the health left
+        // (MADDOOM E3M5: at 22 health, the soulsphere 31 off the nukage away
+        // - more than it would take back, the bot died on the way), and one
+        // that does not go first whose floors and monsters on the way would
+        // (as a place: PLACE_HEALTH_SHARE; E3M5 again, at 84 health, the
+        // soulsphere through 24 of nukage and 32 of demons in the pit).
+        if ((item->kind == K_ITEM_HEALTH && damage > item->together * HEALTH_NET)
+         || damage + (first ? 0.0 : risk) >= FLOORS_SHARE * K_Map_PlayerHealth())
         {
             item_skip[order[k]] = leveltime + ITEM_SKIP_TICS;
             continue;
@@ -4990,8 +5196,9 @@ static boolean ConsiderItems(goal_t *goal)
         }
     }
 
-    // A radiation suit, by what going on by it saves (SUIT_GAIN); not over a
-    // weapon at a pistol start, nor health when CRITICAL.
+    // A radiation suit, by what going on by it saves (SUIT_GAIN; any saving
+    // with the floors ahead taking too much of the health: FLOORS_SHARE); not
+    // over a weapon at a pistol start, nor health when CRITICAL.
     for (i = 0; suits && !best_first && i < K_Items_Count(); ++i)
     {
         const k_item_t *item = K_Items_Get(i);
@@ -5000,7 +5207,8 @@ static boolean ConsiderItems(goal_t *goal)
         if (!item->suit || !item->present || item->reach <= 0.0 || leveltime < item_skip[i]
          || IsFailed(GOAL_ITEM, i)
          || !SuitDetour(start, player.cell, item->spot, end, remaining_way, &cost, &way, &detour)
-         || remaining_cost - cost <= SUIT_GAIN || (best >= 0 && remaining_cost - cost <= best_slack))
+         || remaining_cost - cost <= (floors_ahead ? 0.0 : SUIT_GAIN)
+         || (best >= 0 && remaining_cost - cost <= best_slack))
         {
             continue;
         }
@@ -5317,12 +5525,14 @@ static int PlacesSweepable(void)
 // Stacked any way, the nearest place by the way there was gone to first and
 // the item after, from wherever that was (the user, E1M5: the soulsphere 278
 // off, the secret doors to it opened, then left for an area by the exit 3272
-// off, "16989 units out of the way", and gone back for across the map).
-static double PlaceReach(const place_t *place, boolean stacking)
+// off, "16989 units out of the way", and gone back for across the map). A
+// suit worn that the way on needs (hurry): SUIT_DETOUR at most.
+static double PlaceReach(const place_t *place, boolean stacking, boolean hurry)
 {
     double reach = place->sector < 0 ? PLACE_AREA_REACH : PLACE_SECRET_REACH;
 
-    return stacking ? reach * STACK_SHARE : sweep_since > 0 ? PLACE_SWEEP_REACH : reach;
+    reach = stacking ? reach * STACK_SHARE : sweep_since > 0 ? PLACE_SWEEP_REACH : reach;
+    return hurry ? SDL_min(reach, SUIT_DETOUR) : reach;
 }
 
 // An explorer's places off the way (PLACE_AREA_REACH), looked for as items
@@ -5343,6 +5553,7 @@ static boolean ConsiderPlaces(goal_t *goal)
     double remaining_way, remaining_damage = 0.0;
     boolean best_fixed = false, one_way_fixed = false;
     boolean stacking;           // on top of an item gone for (STACK_SHARE)
+    boolean hurry;              // a suit worn that the way on needs (SUIT_DETOUR)
     k_pose_t player;
     k_vec2_t start, end;
     goal_t *place_goal;
@@ -5398,12 +5609,13 @@ static boolean ConsiderPlaces(goal_t *goal)
     start.x = player.x;
     start.y = player.y;
     end = path->points[path->num_points - 1];
+    hurry = suit_hurry;
 
     // The most promising few, as items are ranked.
     for (i = 0; i < num_places; ++i)
     {
         const place_t *place = &places[i];
-        double reach = PlaceReach(place, stacking);
+        double reach = PlaceReach(place, stacking, hurry);
         double distance = hypot(place->spot.x - start.x, place->spot.y - start.y);
         double score;
         boolean boss = false;
@@ -5471,7 +5683,7 @@ static boolean ConsiderPlaces(goal_t *goal)
     for (k = 0; k < found; ++k)
     {
         place_t *place = &places[order[k]];
-        double reach = PlaceReach(place, stacking);
+        double reach = PlaceReach(place, stacking, hurry);
         double detour, way, damage, risk, cost;
         boolean fixed, one_way = false;
 
@@ -5510,7 +5722,9 @@ static boolean ConsiderPlaces(goal_t *goal)
 
         detour += (damage + risk) * DAMAGE_WAY;
 
-        if (detour > reach)
+        // Nor one whose floors and monsters would take too much of the
+        // health left (PLACE_HEALTH_SHARE).
+        if (detour > reach || damage + risk >= PLACE_HEALTH_SHARE * K_Map_PlayerHealth())
         {
             place->skip = leveltime + ITEM_SKIP_TICS;
             continue;
@@ -5628,8 +5842,9 @@ static boolean ConsiderChained(goal_t *goal)
     char name[64];
     int best = -1, i;
 
+    // Not off the way a suit worn is needed on (SUIT_DETOUR).
     if (sweep_since <= 0 || depth != 1 || goal->type != GOAL_EXIT || !goal->planned
-     || leveltime < chain_check_tic || K_Combat_GetStatus()->battle
+     || suit_hurry || leveltime < chain_check_tic || K_Combat_GetStatus()->battle
      || nav->state != K_NAV_DRIVING || path == NULL || path->num_points < 1
      || !K_Map_GetPlayer(&player))
     {
@@ -5876,6 +6091,84 @@ static void UpdateTrap(void)
         K_Items_TrapAhead(1);
         item_check_tic = 0;
     }
+}
+
+// Floors that hurt ahead taking too much of the health (FLOORS_SHARE):
+// health first, where there is any, and a suit for any saving. Looked at
+// every TRAP_TICS while a route that goes over such a floor is followed;
+// kept as it was meanwhile, and while a detour is on top (DetourOnTop: the
+// suit gone for, on a way of its own, stays urgent) - looked at again the
+// first tic the way on is followed after one (the soulsphere picked up, the
+// floors still judged by the health before it). Logged as it begins and ends.
+static void UpdateFloorsAhead(void)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    const k_map_t *map = K_Map_Get();
+    double health = K_Map_PlayerHealth(), damage = 0.0;
+    boolean ahead, hurts = false;
+    k_pose_t player;
+    k_vec2_t start;
+    char name[64];
+    int r;
+
+    if (DetourOnTop())
+    {
+        floors_stale = true;
+        return;
+    }
+
+    if ((leveltime % TRAP_TICS != 0 && !floors_stale) || nav->state != K_NAV_DRIVING
+     || path == NULL || path->num_points < 1 || !K_Map_GetPlayer(&player))
+    {
+        return;
+    }
+
+    floors_stale = false;
+
+    for (r = SDL_max(nav->route_cell, 0); !hurts && r < path->num_cells; ++r)
+    {
+        hurts = K_Map_SuitFloorDamage(map->subsectors[map->cells[path->cells[r]].subsector].sector,
+                                      false) > 0.0;
+    }
+
+    if (hurts)
+    {
+        start.x = player.x;
+        start.y = player.y;
+        K_Path_Find(&floors_probe, start, player.cell, path->points[path->num_points - 1]);
+        damage = floors_probe.result == K_PATH_FOUND ? floors_probe.damage : 0.0;
+    }
+
+    ahead = damage > (floors_ahead ? FLOORS_OFF : FLOORS_SHARE) * health;
+
+    if (ahead == floors_ahead)
+    {
+        return;
+    }
+
+    name[0] = '\0';
+
+    if (depth > 0)
+    {
+        GoalName(&goals[depth - 1], name, sizeof(name));
+    }
+
+    if (ahead)
+    {
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: the way on takes about %.0f health off floors that "
+              "hurt, %.0f left - health first, where there is any, and a radiation suit for any "
+              "saving", name, damage, health);
+    }
+    else
+    {
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "the floors that hurt ahead: %s", damage > 0.0
+              ? "no longer too much of the health" : "none on the way now");
+    }
+
+    floors_ahead = ahead;
+    K_Items_FloorsAhead(ahead);
+    item_check_tic = 0;
 }
 
 // Fleeing, and dashes: while the goal on top is an item worth
@@ -7029,6 +7322,12 @@ void K_Brain_Reset(void)
     run_waited = -1;
     trap_line = -1;
     K_Items_TrapAhead(0);
+    floors_ahead = false;
+    floors_stale = false;
+    K_Items_FloorsAhead(0);
+    suit_hurry = false;
+    suit_saving = 0.0;
+    suit_tics = 0;
     hold_since = 0;
     hold_at.x = hold_at.y = 1.0e9;
     last_known = false;
@@ -7164,6 +7463,8 @@ void K_Brain_Tick(void)
     UpdatePassing();
     UpdateEscape();
     UpdateTrap();
+    UpdateFloorsAhead();
+    UpdateSuitHurry();
     UpdateSweep();
     UpdateExit();
     UpdateExplore();
