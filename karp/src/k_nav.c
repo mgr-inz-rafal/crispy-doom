@@ -3748,7 +3748,10 @@ static void TrackJump(const k_pose_t *pose, k_vec2_t at)
         case JUMP_NONE:
             if (OnJump(status.target))
             {
-                K_Log(K_LOG_NAV, K_LOG_INFO, "running up for the jump to (%.0f,%.0f)",
+                const k_jump_t *jump = LegJump(status.target - 1);
+
+                K_Log(K_LOG_NAV, K_LOG_INFO, "running up for the %sjump to (%.0f,%.0f)",
+                      jump != NULL && jump->hard ? "long " : "",
                       path.points[status.target].x, path.points[status.target].y);
                 jump_phase = JUMP_RUNUP;
                 runup_floor = pose->floor;

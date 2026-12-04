@@ -46,6 +46,7 @@
 #include "doomstat.h"
 #include "m_misc.h"
 
+#include "k_jump.h"
 #include "k_path.h"
 #include "k_specials.h"
 
@@ -80,6 +81,13 @@
 // A door or lift costs the distance the player could run (16.7 units a
 // tic) while waiting for it.
 #define WAIT_COST 16.0
+
+// A long jump (k_jump.h: hard), once the brain allows them, costs
+// HARD_JUMP_COST more: it can miss, so any open way round wins, and so does
+// one through a crossing the brain can fix (k_brain.c: FIXABLE_COST, 1e6),
+// a switch or a key first; not one it cannot fix (UNFIXABLE_COST, 1e8).
+// Before that, no route takes it at all.
+#define HARD_JUMP_COST 5.0e6
 
 // Walking or waiting on a floor that hurts (nukage, blood) costs the health
 // it takes at running speed, each point as much as HEALTH_COST units of
@@ -614,8 +622,10 @@ static boolean Search(k_path_t *path)
             boolean opens = false;
             int next;
 
-            // Never straight back out the way it came in.
-            if ((node != start_node && link->portal == node / 2) || KeptOff(link->portal))
+            // Never straight back out the way it came in. Nor a long jump
+            // the brain has not allowed (k_jump.h).
+            if ((node != start_node && link->portal == node / 2) || KeptOff(link->portal)
+             || (portal->jump >= 0 && !K_Jump_Usable(portal->jump)))
             {
                 continue;
             }
@@ -646,6 +656,11 @@ static boolean Search(k_path_t *path)
                     }
 
                     step += WAIT_COST * wait;
+
+                    if (K_Jump_Get(portal->jump)->hard)
+                    {
+                        step += HARD_JUMP_COST;
+                    }
                 }
 
                 if (K_Graph_Pinched(cell, entry_a, entry_b, portal->a, portal->a, &pinch))
@@ -1034,6 +1049,7 @@ static void BuildPoints(k_path_t *path)
         if (graph->portals[path->portals[i]].jump >= 0)
         {
             AddPoint(path, graph->portals[path->portals[i]].b, i + 1, K_LEG_JUMP);
+            path->hard_jumps += K_Jump_Get(graph->portals[path->portals[i]].jump)->hard != 0;
             walked = false;
         }
         else if (teleport >= 0)
@@ -1185,6 +1201,7 @@ void K_Path_Find(k_path_t *path, k_vec2_t start, int from_cell, k_vec2_t goal)
     path->length = 0.0;
     path->damage = 0.0;
     path->wait = 0.0;
+    path->hard_jumps = 0;
     path->blocked_portal = -1;
     path->blocked_from = -1;
     path->blocked_by = K_CROSS_OPEN;

@@ -3567,6 +3567,19 @@ static void PlanGoal(goal_t *goal)
         goal->waited += RETRY_TICS;
         K_Nav_Clear();
     }
+    else if (!K_Jump_HardAllowed() && K_Jump_HardCount() > 0)
+    {
+        // No way, and nothing to fix it: the long jumps (k_jump.h), a last
+        // resort, from now on, and planned again at once (MUJDOOM MAP01: the
+        // only way on from the start, a run off a walkway 184 high into an
+        // alcove 144 high, 192 across; MAP02: into the blue key's pen, off a
+        // window across a nukage pit).
+        LogReasons(name);
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: %s - trying the long jumps (%d on the map) as a "
+              "last resort", name, reason, K_Jump_HardCount());
+        K_Jump_AllowHard(true);
+        goal->retry_tic = leveltime + 1;
+    }
     else if (goal->type == GOAL_EXIT && exit_kind >= 0 && exit_idle >= EXIT_IDLE_MOST)
     {
         // No way to the exit wanted for long (EXIT_IDLE_MOST): any, now.
@@ -4491,6 +4504,12 @@ static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
     ++through_stamp;
     K_Path_Find(&probe, start, cell, spot);
 
+    // Never a long jump for a detour (k_jump.h): a last resort only.
+    if (probe.result == K_PATH_FOUND && probe.hard_jumps > 0)
+    {
+        return false;
+    }
+
     if (probe.result == K_PATH_FOUND)
     {
         if (probe.wait > wait_most)
@@ -4543,7 +4562,7 @@ static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
 
             K_Path_Find(&fix_probe, start, cell, at);
 
-            if (fix_probe.result != K_PATH_FOUND)
+            if (fix_probe.result != K_PATH_FOUND || fix_probe.hard_jumps > 0)
             {
                 continue;
             }
@@ -4559,7 +4578,7 @@ static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
 
             K_Path_Find(&fix_probe, at, -1, spot);
 
-            if (OpenOrFixed(&fix_probe, true, type, param, want)
+            if (OpenOrFixed(&fix_probe, true, type, param, want) && fix_probe.hard_jumps == 0
              && to_fix_wait + fix_probe.wait <= wait_most
              && (there < 0.0
                  || to_fix + fix_probe.length + fix_probe.wait * WAIT_WAY + FIX_WORK < there))
@@ -4587,6 +4606,11 @@ static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
 
     K_Path_Find(&probe, spot, -1, end);
     K_Graph_AssumeOpen(-1);
+
+    if (probe.hard_jumps > 0)
+    {
+        return false;
+    }
 
     // Out only through a fix worked from outside: through that fix first
     // (WayOut; PlanGoal pushes it), the way to it and on to the spot
@@ -4674,7 +4698,7 @@ static boolean SuitDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
 {
     K_Path_Find(&probe, start, cell, spot);
 
-    if (probe.result != K_PATH_FOUND || probe.wait > ITEM_WAIT_MOST)
+    if (probe.result != K_PATH_FOUND || probe.wait > ITEM_WAIT_MOST || probe.hard_jumps > 0)
     {
         return false;
     }
@@ -4685,7 +4709,7 @@ static boolean SuitDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
     K_Path_Find(&probe, spot, -1, end);
     K_Path_AssumeSuit(-1.0);
 
-    if (probe.result != K_PATH_FOUND)
+    if (probe.result != K_PATH_FOUND || probe.hard_jumps > 0)
     {
         return false;
     }

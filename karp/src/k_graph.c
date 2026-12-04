@@ -1800,12 +1800,24 @@ double K_Graph_OpeningCeiling(int sector)
 // wall nearer than reach all along it is open; with reach PLAYER_RADIUS
 // (the player's own box) any door is (FaceCeiling). With reach 0 only a
 // door it stands in is: a spot to stand at (K_Graph_Clearance).
+//
+// A raised lift lowered from the crossing (LoweredHere) is judged at its
+// bottom, lowered_floor, where the player crosses it; -1 for none.
 typedef struct
 {
     int sector[2];
     k_vec2_t a, b;
     double reach;
+    int lowered;
+    fixed_t lowered_floor;
 } standing_t;
+
+// The floor of a sector beside the player, as standing_t takes lifts.
+static fixed_t StandingFloor(const sector_t *sector, const standing_t *standing)
+{
+    return (int) (sector - sectors) == standing->lowered ? standing->lowered_floor
+                                                          : sector->floorheight;
+}
 
 // The larger of the x and y distances from a point to a box, 0 inside.
 static double BoxGap(k_vec2_t at, k_vec2_t min, k_vec2_t max)
@@ -1890,6 +1902,14 @@ static fixed_t FaceCeiling(const line_t *line, int side, const standing_t *stand
 static fixed_t LiftBottom(sector_t *sector)
 {
     return SDL_min(P_FindLowestFloorSurrounding(sector), sector->floorheight);
+}
+
+// Whether using the line, from a, lowers the lift b beyond it: a lift
+// switch on its face, tagged to it.
+static boolean LoweredHere(const line_t *line, const sector_t *a, const sector_t *b)
+{
+    return line != NULL && IsLiftSwitch(line->special) && line->tag != 0
+        && line->tag == b->tag && line->frontsector == a;
 }
 
 static const floormove_t *FloorMoverOf(const sector_t *sector)
@@ -2096,8 +2116,12 @@ static void StandingHeights(int cell, fixed_t *floor, fixed_t *ceiling)
 // the cell beyond too, so a step up there is already climbed: stairs whose
 // steps are shallower than the player's radius would otherwise look too
 // narrow, the next riser counting as a wall (Doom II MAP03). Not past a
-// step too high (a lift to lower, a ride up): the player never stands
-// there as things are.
+// step too high (a ride up): the player never stands there as things are.
+// A raised lift lowered from the crossing is crossed once it is down, so
+// beyond it is judged at its bottom (MUJDOOM MAP02: lift 3, a bar 16 thick
+// across the mouth of the start's pit, worked from both faces; judged up,
+// its far face was a wall 16 units off, and every goal failed as narrower
+// than the player).
 typedef struct
 {
     const k_portal_t *portal;
@@ -2116,6 +2140,7 @@ static void Stance(int portal_index, int from, stance_t *stance)
     int to = portal->cell[0] == from ? portal->cell[1] : portal->cell[0];
     k_vec2_t dir = Sub(portal->b, portal->a);
     double length = SDL_max(Length(dir), 1e-6);
+    sector_t *beyond;
 
     stance->portal = portal;
     stance->normal.x = -dir.y / length;
@@ -2134,7 +2159,19 @@ static void Stance(int portal_index, int from, stance_t *stance)
     stance->standing.a = portal->a;
     stance->standing.b = portal->b;
     stance->standing.reach = CLEARANCE;
+    stance->standing.lowered = -1;
     stance->crossing = true;
+    beyond = stance->standing.sector[1] >= 0 ? &sectors[stance->standing.sector[1]] : NULL;
+
+    if (stance->floor[1] - stance->floor[0] > MAX_STEP_UP && portal->line >= 0 && beyond != NULL
+     && stance->standing.sector[0] >= 0
+     && LoweredHere(&lines[portal->line], &sectors[stance->standing.sector[0]], beyond)
+     && LiftBottom(beyond) - stance->floor[0] <= MAX_STEP_UP)
+    {
+        stance->standing.lowered = stance->standing.sector[1];
+        stance->standing.lowered_floor = LiftBottom(beyond);
+        stance->floor[1] = stance->standing.lowered_floor;
+    }
 
     if (stance->floor[1] - stance->floor[0] <= MAX_STEP_UP)
     {
@@ -2179,9 +2216,10 @@ static boolean Obstacle(int index, fixed_t floor, fixed_t ceiling,
     {
         sector_t *sector = side ? line->backsector : line->frontsector;
         fixed_t top = FaceCeiling(line, side, standing);
+        fixed_t sector_floor = StandingFloor(sector, standing);
 
-        if (sector->floorheight - floor > MAX_STEP_UP
-         || !Headroom(floor, ceiling, sector->floorheight, top))
+        if (sector_floor - floor > MAX_STEP_UP
+         || !Headroom(floor, ceiling, sector_floor, top))
         {
             return true;
         }
@@ -2425,9 +2463,7 @@ static k_crossing_t JudgeHeights(int portal_index, int from, double *wait, doubl
         // it up. Its wait at the bottom and the ride up are spent aboard
         // (Doom II MAP29: lift 172 out of a courtyard whose floor hurts, its
         // whole round trip once put down as about 100 health).
-        if (line != NULL && IsLiftSwitch(line->special) && line->tag != 0
-         && line->tag == b->tag && line->frontsector == a
-         && LiftBottom(b) - floor_a <= MAX_STEP_UP
+        if (LoweredHere(line, a, b) && LiftBottom(b) - floor_a <= MAX_STEP_UP
          && Headroom(floor_a, ceiling_a, LiftBottom(b), ceiling_b))
         {
             fixed_t speed = IsBlazingLift(line->special) ? BLAZING_SPEED : LIFT_SPEED;
@@ -2934,9 +2970,10 @@ static int NarrowingSectors(const stance_t *stance, int *found_sectors, int max)
             sector_t *sector = side ? line->backsector : line->frontsector;
             int index = (int) (sector - sectors);
             fixed_t top = FaceCeiling(line, side, &stance->standing);
+            fixed_t sector_floor = StandingFloor(sector, &stance->standing);
 
-            if (sector->floorheight - floor <= MAX_STEP_UP
-             && Headroom(floor, ceiling, sector->floorheight, top))
+            if (sector_floor - floor <= MAX_STEP_UP
+             && Headroom(floor, ceiling, sector_floor, top))
             {
                 continue;
             }
@@ -2995,6 +3032,7 @@ static void ChordStance(int cell, const chord_t *chord, k_portal_t *across, stan
     stance->standing.a = across->a;
     stance->standing.b = across->b;
     stance->standing.reach = CLEARANCE;
+    stance->standing.lowered = -1;
     stance->crossing = false;
 }
 
@@ -3372,6 +3410,7 @@ static int ObstaclesAround(k_vec2_t at, int cell, double reach, k_nearline_t *fo
     standing.sector[1] = -1;
     standing.a = standing.b = at;
     standing.reach = door_reach;
+    standing.lowered = -1;
     CellRange(min, max_, &x0, &y0, &x1, &y1);
 
     for (y = y0; y <= y1; ++y)

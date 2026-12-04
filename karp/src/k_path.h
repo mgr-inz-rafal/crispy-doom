@@ -71,6 +71,7 @@ typedef struct
                             // as K_Graph_CrossingWait expects them; of a
                             // sector already on its way, what is left by the
                             // time the player gets there
+    int hard_jumps;         // long jumps on it (k_jump.h), a last resort
 
     // K_PATH_BLOCKED: the first crossing on the route that is blocked (the
     // portal, and the cell it is crossed from), why, and by how much (the

@@ -700,10 +700,11 @@ static void DrawNavGraph(ImDrawList *draw, const k_map_t *map,
         const k_portal_t *portal = &graph->portals[i];
 
         // A jump: dashed from the run-up's start to the touchdown, a ring
-        // there; faint while it does not work.
+        // there; faint while it does not work, or is a long one not allowed.
         if (portal->jump >= 0)
         {
-            bool works = K_Graph_CanCross(i, portal->cell[0]) == K_CROSS_JUMP;
+            bool works = K_Graph_CanCross(i, portal->cell[0]) == K_CROSS_JUMP
+                      && K_Jump_Usable(portal->jump);
             ImU32 color = works ? jump_color
                                 : (jump_color & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 90);
             ImVec2 to = MapToScreen(center, portal->b.x, portal->b.y);

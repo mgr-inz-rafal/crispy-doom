@@ -45,6 +45,7 @@
 #include "k_graph.h"
 #include "k_jump.h"
 #include "k_log.h"
+#include "k_sight.h"
 #include "k_specials.h"
 
 #define K_PI 3.14159265358979323846
@@ -91,6 +92,20 @@ static const double ray_angles[] = { 0.0, 25.0, -25.0, 45.0, -45.0 };
 #define MARGIN_THRUST 0.85
 #define MARGIN_LONG 0.90
 #define MARGIN_SIDE 6.0
+
+// A long jump (k_jump_t.hard) has no margin of thrust: it lands at full
+// speed, from the longest run-up there is and from starts MARGIN_SIDE to
+// either side, so a run a little short of the plan can miss. Taken only as
+// a last resort (K_Jump_AllowHard), and only with the area quiet (the user,
+// MUJDOOM MAP01: "you just ride a lift and run straight at full speed", let
+// it be "under some conditions, for example, monsters in the area already
+// cleared"): a monster awake within HARD_CLEAR of the run that sees the run
+// or the touchdown is in its way, as one within JUMP_CLEAR is of any jump.
+// Not one behind walls: counted, one in the start's building held the bot
+// 10 s on MAP01's walkway. That run, off the walkway into the alcove, lands
+// with full thrust in 12 of 16 starts a unit apart; MAP02's, from the window
+// across the nukage pit, in 15.
+#define HARD_CLEAR 512.0
 
 // Off a strip's edge (StripBeyond) where no run works, a walk: STEP_THRUST of
 // the thrust, about 3 units a tic, from a short run-up. Crates narrower than
@@ -181,6 +196,8 @@ static int *judged;                 // per jump: leveltime + 1 when judged
 static unsigned char *possible;
 static boolean doors_open;          // manual doors count as open
                                     // (CheckPosition)
+static boolean hard_allowed;        // long jumps may be taken
+                                    // (K_Jump_AllowHard)
 
 // Searching as if a sector were where a line sends it (K_Jump_Find): its
 // floor and ceiling then, and every door open.
@@ -730,9 +747,11 @@ static boolean Lands(const run_t *run, int sector)
 // its middle, which samples along an edge can miss (Doom II MAP14: the
 // window to the red key, 64 wide, whose edge is two portals sampled 16 off
 // its middle). With `thrust` of the full thrust: 1, or STEP_THRUST for a
-// walk. Returns whether there is a jump from there, kept or not.
+// walk. A long one (hard, margin 1) never takes the place of one with a
+// margin between the same cells, and gives way to any found later. Returns
+// whether there is a jump from there, kept or not.
 static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean recentred,
-                        double thrust)
+                        double thrust, boolean hard)
 {
     k_vec2_t side = { -dir.y, dir.x };
     double from_floor, ceilingz;
@@ -761,11 +780,14 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
         return false;
     }
 
-    Run(start, dir, THRUST * thrust * margin, &check);
-
-    if (!Lands(&check, run.land_sector))
+    if (margin < 1.0)
     {
-        return false;
+        Run(start, dir, THRUST * thrust * margin, &check);
+
+        if (!Lands(&check, run.land_sector))
+        {
+            return false;
+        }
     }
 
     for (k = -1; k <= 1; k += 2)
@@ -789,7 +811,7 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
             k_vec2_t moved = { start.x - side.x * failed_side * MARGIN_SIDE,
                                start.y - side.y * failed_side * MARGIN_SIDE };
 
-            return TryStart(moved, dir, margin, true, thrust);
+            return TryStart(moved, dir, margin, true, thrust, hard);
         }
 
         return false;
@@ -805,9 +827,11 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
 
     if (i < num_jumps)
     {
-        if (i < fixed_jumps
-         || hypot(run.land.x - start.x, run.land.y - start.y)
-            >= hypot(jumps[i].land.x - jumps[i].start.x, jumps[i].land.y - jumps[i].start.y))
+        if (i < fixed_jumps || (hard && !jumps[i].hard)
+         || (hard == jumps[i].hard
+             && hypot(run.land.x - start.x, run.land.y - start.y)
+                >= hypot(jumps[i].land.x - jumps[i].start.x,
+                         jumps[i].land.y - jumps[i].start.y)))
         {
             return true;
         }
@@ -841,6 +865,7 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
     jump->door = run.door;
     jump->margin = margin;
     jump->thrust = thrust;
+    jump->hard = hard;
     return true;
 }
 
@@ -900,8 +925,9 @@ static double RunUp(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
 // one, which a gap that needs little speed takes without first backing up
 // (Doom II MAP08: pillars that sink once stepped on). If neither makes it,
 // off a strip's edge (StripBeyond), a walk from the short one (STEP_THRUST);
-// then with a long run-up over steps, if that is longer. Off an edge only a
-// slanted look found a strip from (STRIP_SLANTED), the walk alone.
+// then with a long run-up over steps, if that is longer; then a long jump
+// (k_jump_t.hard), from the longer of the two. Off an edge only a slanted
+// look found a strip from (STRIP_SLANTED), the walk alone.
 static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_sector, int strip)
 {
     double back = RunUp(at, dir, from_floor, from_sector, RUNUP_MAX, false);
@@ -911,21 +937,22 @@ static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
     if (strip == STRIP_SLANTED)
     {
         TryStart(Back(at, dir, SDL_min(back, RUNUP_SHORT)), dir, MARGIN_THRUST, false,
-                 STEP_THRUST);
+                 STEP_THRUST, false);
         return;
     }
 
-    found = TryStart(Back(at, dir, back), dir, MARGIN_THRUST, false, 1.0);
+    found = TryStart(Back(at, dir, back), dir, MARGIN_THRUST, false, 1.0, false);
 
     if (back > RUNUP_SHORT)
     {
-        found = TryStart(Back(at, dir, RUNUP_SHORT), dir, MARGIN_THRUST, false, 1.0) || found;
+        found = TryStart(Back(at, dir, RUNUP_SHORT), dir, MARGIN_THRUST, false, 1.0, false)
+                || found;
     }
 
     if (!found && strip == STRIP_STRAIGHT)
     {
         found = TryStart(Back(at, dir, SDL_min(back, RUNUP_SHORT)), dir, MARGIN_THRUST, false,
-                         STEP_THRUST);
+                         STEP_THRUST, false);
     }
 
     if (found)
@@ -937,7 +964,15 @@ static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
 
     if (far > back)
     {
-        TryStart(Back(at, dir, far), dir, MARGIN_LONG, false, 1.0);
+        found = TryStart(Back(at, dir, far), dir, MARGIN_LONG, false, 1.0, false);
+    }
+
+    // None with a margin: a long jump, at full thrust from the longest
+    // run-up there is - with the heights as they are; searched as if a
+    // sector had moved too, they put a third on the time the search takes.
+    if (!found && as_if < 0)
+    {
+        TryStart(Back(at, dir, SDL_max(back, far)), dir, 1.0, false, 1.0, true);
     }
 }
 
@@ -1091,7 +1126,8 @@ static void LogJump(int index)
     K_Log(K_LOG_MAP, K_LOG_INFO, "jump from (%.0f,%.0f) cell %d to (%.0f,%.0f) cell %d: "
           "%.0f units off the edge at %.1f units a tic%s%s", jump->start.x, jump->start.y,
           jump->from_cell, jump->land.x, jump->land.y, jump->to_cell, jump->flight,
-          jump->speed, jump->margin > MARGIN_THRUST ? " after a long run-up"
+          jump->speed, jump->hard ? " - a long one, a last resort"
+                       : jump->margin > MARGIN_THRUST ? " after a long run-up"
                        : jump->thrust < 1.0 ? ", a step at a walk" : "", as_if_text);
 }
 
@@ -1216,10 +1252,11 @@ void K_Jump_Find(void)
 {
     const k_map_t *map = K_Map_Get();
     Uint64 begin = SDL_GetPerformanceCounter();
-    int edges, found, moved, p;
+    int edges, found, moved, p, hard = 0;
 
     num_jumps = 0;
     fixed_jumps = 0;
+    hard_allowed = false;
     edges = SearchEdges(NULL, NULL);
     found = num_jumps;
     moved = SearchAsIf();
@@ -1240,8 +1277,24 @@ void K_Jump_Find(void)
         LogJump(p);
     }
 
+    // The long ones beyond those reported, too: rare, and each a way the
+    // brain may come to.
+    for (p = 0; p < num_jumps; ++p)
+    {
+        if (jumps[p].hard)
+        {
+            ++hard;
+
+            if (p >= MAX_REPORTS && (p < found || p >= found + MAX_REPORTS))
+            {
+                LogJump(p);
+            }
+        }
+    }
+
     K_Log(K_LOG_MAP, K_LOG_INFO, "%s: %d jumps off %d edges, and %d more once one of %d "
-          "sectors has moved, %.1f ms", map->name, found, edges, num_jumps - found, moved,
+          "sectors has moved (%d of them long), %.1f ms", map->name, found, edges,
+          num_jumps - found, moved, hard,
           (SDL_GetPerformanceCounter() - begin) * 1000.0 / SDL_GetPerformanceFrequency());
 }
 
@@ -1274,6 +1327,33 @@ int K_Jump_Count(void)
     return num_jumps;
 }
 
+void K_Jump_AllowHard(int allow)
+{
+    hard_allowed = allow != 0;
+}
+
+int K_Jump_HardAllowed(void)
+{
+    return hard_allowed;
+}
+
+int K_Jump_HardCount(void)
+{
+    int count = 0, j;
+
+    for (j = 0; j < num_jumps; ++j)
+    {
+        count += jumps[j].hard != 0;
+    }
+
+    return count;
+}
+
+int K_Jump_Usable(int jump)
+{
+    return !jumps[jump].hard || hard_allowed;
+}
+
 const k_jump_t *K_Jump_Get(int jump)
 {
     return &jumps[jump];
@@ -1293,13 +1373,25 @@ int K_Jump_Possible(int jump)
     Run(j->start, j->dir, THRUST * j->thrust, &run);
     possible[jump] = Lands(&run, j->land_sector) && run.shut_door < 0;
 
-    if (possible[jump])
+    if (possible[jump] && j->margin < 1.0)
     {
         Run(j->start, j->dir, THRUST * j->thrust * j->margin, &run);
         possible[jump] = Lands(&run, j->land_sector) && run.shut_door < 0;
     }
 
     return possible[jump];
+}
+
+// Whether a monster sees the player on a long jump: at the point of the run
+// nearest it, or at the touchdown (K_Sight_Check, from its eyes).
+static boolean SeesRun(const mobj_t *mo, const k_jump_t *j, double x, double y)
+{
+    double eye = Height(mo->z) + Height(mo->height) * 0.75;
+
+    return K_Sight_Check(Height(mo->x), Height(mo->y), eye, x, y, j->from_floor,
+                         j->from_floor + PLAYER_HEIGHT)
+        || K_Sight_Check(Height(mo->x), Height(mo->y), eye, j->land.x, j->land.y,
+                         j->land_floor, j->land_floor + PLAYER_HEIGHT);
 }
 
 int K_Jump_InTheWay(int jump, k_vec2_t from, k_vec2_t *at)
@@ -1312,7 +1404,7 @@ int K_Jump_InTheWay(int jump, k_vec2_t from, k_vec2_t *at)
     for (thinker = thinkercap.next; thinker != &thinkercap; thinker = thinker->next)
     {
         const mobj_t *mo = (const mobj_t *) thinker;
-        double x, y, t, reach;
+        double x, y, t, reach, off;
 
         if (thinker->function.acp1 != (actionf_p1) P_MobjThinker || mo->player != NULL
          || mo->health <= 0 || (mo->flags & (MF_SOLID | MF_SHOOTABLE)) != (MF_SOLID | MF_SHOOTABLE))
@@ -1325,8 +1417,11 @@ int K_Jump_InTheWay(int jump, k_vec2_t from, k_vec2_t *at)
         t = length2 > 0.0 ? ((x - from.x) * dx + (y - from.y) * dy) / length2 : 0.0;
         t = SDL_max(0.0, SDL_min(t, 1.0));
         reach = Height(mo->radius) + PLAYER_RADIUS + (mo->target != NULL ? JUMP_CLEAR : 0.0);
+        off = hypot(from.x + dx * t - x, from.y + dy * t - y);
 
-        if (hypot(from.x + dx * t - x, from.y + dy * t - y) < reach)
+        if (off < reach
+         || (j->hard && mo->target != NULL && off < Height(mo->radius) + PLAYER_RADIUS + HARD_CLEAR
+             && SeesRun(mo, j, from.x + dx * t, from.y + dy * t)))
         {
             at->x = x;
             at->y = y;

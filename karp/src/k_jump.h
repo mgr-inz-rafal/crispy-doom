@@ -45,6 +45,8 @@ typedef struct
     double thrust;          // the share of full thrust it is run with: 1, or
                             // less for a step at a walk, up crates narrower
                             // than the player (nav walks it no faster)
+    int hard;               // a long jump: lands at full thrust only, no
+                            // margin; a last resort (K_Jump_AllowHard)
 } k_jump_t;
 
 // Called by the graph build, once the line grid and the portals are there,
@@ -56,7 +58,10 @@ typedef struct
 // only if it works with a margin: with 85% of the thrust, and from starts 6
 // units to either side.
 // Where no run-up of up to 128 units gives one, a long one of up to 320,
-// down and up steps too, is tried, kept with 90% of the thrust.
+// down and up steps too, is tried, kept with 90% of the thrust. Where
+// neither works, a long jump: one that lands at full thrust from the longer
+// run-up, with no margin of thrust (hard) - a miss now and then, so a path
+// takes it only as a last resort (K_Jump_AllowHard).
 // Then again around each sector a line moves, as if it were where the line
 // sends it, with every door open: those jumps work only once it gets there
 // (Doom II MAP09: one onto a floor a switch raises, one out of a door a
@@ -72,6 +77,18 @@ int K_Jump_FindNear(k_vec2_t min, k_vec2_t max);
 int K_Jump_Count(void);
 const k_jump_t *K_Jump_Get(int jump);
 
+// Long jumps (k_jump_t.hard) are left out of every path until the brain
+// allows them, when a goal has no other way (MUJDOOM MAP01 and MAP02: the
+// only way on, each a straight run at full speed with little to spare);
+// then for the rest of the level. A new level's search shuts them again.
+void K_Jump_AllowHard(int allow);
+int K_Jump_HardAllowed(void);
+int K_Jump_HardCount(void);
+
+// Whether a path may take the jump: any but a long one, and those once
+// allowed.
+int K_Jump_Usable(int jump);
+
 // Whether the jump works now, with its margin of thrust: heights move
 // (lifts, floors), and a solid thing can stand in the way. Judged once a
 // tic.
@@ -81,7 +98,9 @@ int K_Jump_Possible(int jump);
 // solid, its box within reach of the player's along the run from `from` -
 // the run-up's start, or where the player is on it - to the touchdown, at
 // any height - 32 further for one awake, which can come into the way as the
-// player runs. A monster in the air stops the player there, and it falls
+// player runs, and 512 for a long jump if it sees the run or the touchdown:
+// a shot can spoil it. A monster in the air stops the player there, and it
+// falls
 // (E4M2: a cacodemon over the inner pit as the bot ran the jump from the
 // cross's NW arm to its south arm; down into the nukage at 6 health). Its
 // height is no matter: in vanilla only missiles pass over or under things
