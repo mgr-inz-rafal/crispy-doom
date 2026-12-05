@@ -624,7 +624,8 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // within PLACE_SECRET_REACH, PLACE_SWEEP_REACH in the sweep before the exit.
 // The monsters inside the areas on the way and the place's own count against
 // it, as for an item (DAMAGE_WAY). Only out of a fight, health OK and ammo
-// not LOW, no boss on the player, no other place on; on top of an item gone
+// not LOW (one gone for is dropped at health CRITICAL: DropPlaceWeak), no
+// boss on the player, no other place on; on top of an item gone
 // for, but one that goes first (GoesFirst), within STACK_SHARE of its reach,
 // in the sweep too (E1M2: items gone for one after another, a place looked
 // at 8 times in 90 s; E1M5: PlaceReach); never into the area of a live
@@ -924,7 +925,8 @@ static boolean suit_hurry;              // a suit worn that the way on needs
 static double suit_saving;              // what it keeps out of the way on then
 static int suit_tics;                   // the suit's tics left, as last seen
 static int *item_skip;                  // per item: not looked at before this
-static int item_skip_size;
+static int *escape_noway;               // per item: no way there (EscapeWay) till
+static int item_skip_size;              // both arrays' (GrowItemArrays)
 static k_vec2_t hold_at;                // where the player has kept near, and
 static int hold_since;                  // since when (HOLD_TICS)
 static k_pose_t last_pose;              // the player last tic, if known
@@ -1153,13 +1155,16 @@ static boolean OnStack(goal_type_t type, int param)
 // Whether a goal may go on the stack: not one that failed, not one already
 // there (it would wait for itself), and not too deep (MAX_FIXES). While
 // fixes_stacked, one already there counts: a detour on is measured through
-// the fixes pushed for it (ConsiderItems).
+// the fixes pushed for it (ConsiderItems) - however deep the stack, as they
+// take no more room (the user's MUJDOOM MAP01 run: a box of bullets and its
+// lift's switch on a chain of six, at MAX_FIXES, measured with "no way from
+// here", lost to a chaingun, which lost to it the next second, five times).
 static boolean fixes_stacked;
 
 static boolean Allowed(goal_type_t type, int param)
 {
-    return depth < MAX_FIXES && !IsFailed(type, param)
-        && (fixes_stacked || !OnStack(type, param));
+    return !IsFailed(type, param)
+        && (OnStack(type, param) ? fixes_stacked : depth < MAX_FIXES);
 }
 
 // How many times a line was chosen lately: the count starts over
@@ -4096,29 +4101,179 @@ static boolean GoesFirst(const k_item_t *item, boolean critical)
         || (item->first && !critical);
 }
 
+// The per-item arrays, grown to the items there are: item_skip, and
+// escape_noway (EscapeWay).
+static void GrowItemArrays(void)
+{
+    int size = K_Items_Count() * 2;
+
+    if (item_skip_size >= K_Items_Count())
+    {
+        return;
+    }
+
+    item_skip = realloc(item_skip, size * sizeof(*item_skip));
+    escape_noway = realloc(escape_noway, size * sizeof(*escape_noway));
+    memset(item_skip + item_skip_size, 0, (size - item_skip_size) * sizeof(*item_skip));
+    memset(escape_noway + item_skip_size, 0, (size - item_skip_size) * sizeof(*escape_noway));
+    item_skip_size = size;
+}
+
+static boolean ItemSpotDetour(const k_item_t *item, k_vec2_t start, int cell, k_vec2_t end,
+                              double remaining, double remaining_damage, boolean fixes,
+                              double *detour, double *way, double *damage, boolean *fixed,
+                              double *risk, double *through);
+
+// Where EscapeWay looks from: the player, the end of the route followed (the
+// player's spot with none), and the way left there with its floors. False
+// with the player nowhere.
+typedef struct
+{
+    k_vec2_t start, end;
+    int cell;
+    double remaining, remaining_damage;
+} escape_from_t;
+
+static boolean EscapeFrom(escape_from_t *from)
+{
+    const k_path_t *path = K_Nav_GetPath();
+    k_pose_t player;
+
+    if (!K_Map_GetPlayer(&player) || player.cell < 0)
+    {
+        return false;
+    }
+
+    from->start.x = player.x;
+    from->start.y = player.y;
+    from->cell = player.cell;
+    from->end = from->start;
+    from->remaining = 0.0;
+    from->remaining_damage = 0.0;
+
+    if (path != NULL && path->num_points > 0)
+    {
+        from->end = path->points[path->num_points - 1];
+        K_Path_Find(&probe, from->start, from->cell, from->end);
+        from->remaining = probe.result == K_PATH_FOUND ? probe.length + probe.wait * WAIT_WAY
+                                                       : K_Nav_GetStatus()->remaining;
+        from->remaining_damage = probe.result == K_PATH_FOUND ? probe.damage : 0.0;
+    }
+
+    return true;
+}
+
+// Whether ConsiderItems could go for an item that goes first (GoesFirst) as
+// it would weigh it: a way there and on to where the route goes, through a
+// fix only out of a fight (ItemSpotDetour), its floors taking no more than
+// it allows (HEALTH_NET, FLOORS_SHARE). One with none is not counted again
+// for ITEM_SKIP_TICS (escape_noway) - nor skipped by ConsiderItems for it:
+// its own look, from the goal below, may find one.
+static boolean EscapeWay(int index, const escape_from_t *from)
+{
+    const k_item_t *item = K_Items_Get(index);
+    double detour, way, damage;
+    boolean fixed;
+
+    if (ItemSpotDetour(item, from->start, from->cell, from->end, from->remaining,
+                       from->remaining_damage, !K_Combat_GetStatus()->battle, &detour, &way,
+                       &damage, &fixed, NULL, NULL)
+     && !(item->kind == K_ITEM_HEALTH && damage > item->together * HEALTH_NET)
+     && damage < FLOORS_SHARE * K_Map_PlayerHealth())
+    {
+        return true;
+    }
+
+    escape_noway[index] = leveltime + ITEM_SKIP_TICS;
+    return false;
+}
+
 // Whether something worth leaving a fight for (k_items.h: escape) lies in
 // reach: health, when LOW or CRITICAL; but for health CRITICAL, ammo when
-// ammo is LOW or firepower CRITICAL. *health tells which. Invulnerability is
-// not counted: it goes before either (SphereRun).
+// ammo is LOW or firepower CRITICAL. *health tells which, health looked for
+// first. Invulnerability is not counted: it goes before either (SphereRun).
+// Only what ConsiderItems could go for (EscapeWay), not skipped nor failed:
+// the user's MUJDOOM MAP01 run, at 20 health and out of ammo, every ammo item
+// gone for was dropped - "health goes first" - for 30 s, for the soulsphere
+// back over the long jump, which no detour takes, and no health was gone for
+// in their place. The nearest first, as ConsiderItems ranks them, ESCAPE_LOOKS
+// by route a call at most (a few far ones through their fixes took 70 ms in
+// a tic); those not looked at yet are not counted this time.
+#define ESCAPE_LOOKS 1
+
 static boolean EscapeFor(boolean critical, boolean *health)
 {
-    boolean ammo = false;
-    int i;
+    escape_from_t from;
+    k_pose_t player;
+    boolean known = false;
+    int looks = 0, pass, i;
 
     *health = false;
+    GrowItemArrays();
 
-    for (i = 0; i < K_Items_Count(); ++i)
+    if (!K_Map_GetPlayer(&player))
     {
-        const k_item_t *item = K_Items_Get(i);
+        return false;
+    }
 
-        if (item->escape && item->present && item->reach > 0.0 && !item->invuln)
+    for (pass = 0; pass < 2; ++pass)
+    {
+        for (;;)
         {
-            *health |= item->kind == K_ITEM_HEALTH;
-            ammo |= item->kind != K_ITEM_HEALTH && !critical;
+            double best_distance = 0.0;
+            int best = -1;
+
+            for (i = 0; i < K_Items_Count(); ++i)
+            {
+                const k_item_t *item = K_Items_Get(i);
+                boolean is_health = item->kind == K_ITEM_HEALTH;
+                double distance = hypot(item->at.x - player.x, item->at.y - player.y);
+
+                if (!item->escape || !item->present || item->reach <= 0.0 || item->invuln
+                 || is_health != (pass == 0) || (!is_health && critical) || item->by_exit
+                 || item->under_crusher || leveltime < item_skip[i]
+                 || leveltime < escape_noway[i] || IsFailed(GOAL_ITEM, i)
+                 || (best >= 0 && distance >= best_distance))
+                {
+                    continue;
+                }
+
+                best = i;
+                best_distance = distance;
+            }
+
+            if (best < 0)
+            {
+                break;
+            }
+
+            if (looks == 0)
+            {
+                known = EscapeFrom(&from);
+            }
+
+            // Nowhere to look from: counted as it is, not judged.
+            if (!known)
+            {
+                *health = pass == 0;
+                return true;
+            }
+
+            if (looks++ >= ESCAPE_LOOKS)
+            {
+                return false;
+            }
+
+            // One with no way is marked (escape_noway) and passed over next.
+            if (EscapeWay(best, &from))
+            {
+                *health = pass == 0;
+                return true;
+            }
         }
     }
 
-    return *health || ammo;
+    return false;
 }
 
 // Whether an invulnerability sphere is worth a run out of the fight, a boss
@@ -5028,14 +5183,7 @@ static boolean ConsiderItems(goal_t *goal)
     start.y = player.y;
     end = path->points[path->num_points - 1];
     hurry = suit_hurry;
-
-    if (item_skip_size < K_Items_Count())
-    {
-        item_skip = realloc(item_skip, K_Items_Count() * 2 * sizeof(*item_skip));
-        memset(item_skip + item_skip_size, 0,
-               (K_Items_Count() * 2 - item_skip_size) * sizeof(*item_skip));
-        item_skip_size = K_Items_Count() * 2;
-    }
+    GrowItemArrays();
 
     // The most promising few, by worth and distance: as the crow flies, or
     // twice that from the route ahead.
@@ -5919,9 +6067,55 @@ static boolean ConsiderChained(goal_t *goal)
     return true;
 }
 
+// A place gone for is for an explorer in shape, as it is added
+// (ConsiderPlaces: health OK): with health CRITICAL it is dropped, with the
+// fixes pushed for it, and looked at again once health is OK (the user's
+// MUJDOOM MAP01 run: at 20 health and out of ammo the bot went on for the
+// secret in sector 117, 1000 off). Not under anything else gone for - an
+// item (health, most likely: that first), a fall back, a click - nor while
+// a door, a lift or a jump is worked.
+static void DropPlaceWeak(void)
+{
+    char name[64];
+    int i;
+
+    if (K_Condition_Get()->health != K_NEED_CRITICAL || !K_Nav_CanPause())
+    {
+        return;
+    }
+
+    for (i = depth - 1; i > 0; --i)
+    {
+        if (goals[i].type == GOAL_PLACE)
+        {
+            break;
+        }
+
+        if (goals[i].type != GOAL_TRIGGER && goals[i].type != GOAL_BARREL
+         && goals[i].type != GOAL_KEY)
+        {
+            return;
+        }
+    }
+
+    if (i <= 0)
+    {
+        return;
+    }
+
+    GoalName(&goals[i], name, sizeof(name));
+    K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s dropped - health CRITICAL: places off the way wait till "
+          "health is OK again", name);
+    depth = i;
+    goals[depth - 1].planned = false;
+    K_Nav_Clear();
+    item_check_tic = 0;
+}
+
 // Each tic: the secrets found, logged; the places in sight - one in turn,
 // and the one gone to (PLACE_SEEN_REACH); the time spent on places
-// (EXPLORE_MOST).
+// (EXPLORE_MOST); a place gone for dropped at health CRITICAL
+// (DropPlaceWeak).
 static void UpdateExplore(void)
 {
     const player_t *player = &players[consoleplayer];
@@ -5960,6 +6154,8 @@ static void UpdateExplore(void)
 
         break;
     }
+
+    DropPlaceWeak();
 }
 
 // Whether the run for an item waits: its way goes into an area with
@@ -6969,7 +7165,8 @@ static const k_item_t *FirstInReach(k_vec2_t at)
         if (item->present && GoesFirst(item, critical)
          && sqrt((item->at.x - at.x) * (item->at.x - at.x) + (item->at.y - at.y) * (item->at.y - at.y))
             <= ItemReach(item, false)
-         && !(i < item_skip_size && leveltime < item_skip[i]) && !IsFailed(GOAL_ITEM, i))
+         && !(i < item_skip_size && (leveltime < item_skip[i] || leveltime < escape_noway[i]))
+         && !IsFailed(GOAL_ITEM, i))
         {
             return item;
         }
@@ -7376,6 +7573,7 @@ void K_Brain_Reset(void)
     if (item_skip != NULL)
     {
         memset(item_skip, 0, item_skip_size * sizeof(*item_skip));
+        memset(escape_noway, 0, item_skip_size * sizeof(*escape_noway));
     }
 
     if (telefrag_skip != NULL)
