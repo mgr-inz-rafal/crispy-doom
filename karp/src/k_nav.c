@@ -3645,6 +3645,63 @@ static boolean Replan(k_vec2_t at, const char *why)
     return true;
 }
 
+// Off the route round a corner from the way on (Progress): whether to plan
+// again, `why` the line for it. Planned so to the same waypoint more than
+// CORNER_FREE times more, each within CORNER_AGAIN of the last, the leg to it
+// is no way from here, and the plans from the cells beside it make it every
+// time: the crossing into the cell that leg lies in is avoided (K_Path_Avoid,
+// AVOID_TICS) first; after CORNER_TRIES such, no more plans for that
+// waypoint - the player drives on at it, the engine sliding it along the
+// wall, the stuck checks behind (MUJDOOM MAP01: from the door recess at
+// (-880,496) up a strip 16 wide to line 1043, by a wall's end at (-896,576)
+// the player's box cannot pass - round it through the pillar beside,
+// lowered, is the way - 4 plans a second, up to 3 minutes). Two in a row
+// are a slide round one corner (Doom II MAP14, by lift 392: acted on, the
+// lift was called from its other line, 2.7 s later).
+#define CORNER_AGAIN (2 * TICRATE)
+#define CORNER_FREE 2
+#define CORNER_TRIES 3
+
+static k_vec2_t corner_aim;
+static int corner_tic;
+static int corner_tries;
+
+static boolean CornerReplan(k_vec2_t at, int cell, char *why, size_t size)
+{
+    k_vec2_t aim = RouteAim();
+    boolean again = leveltime - corner_tic < CORNER_AGAIN && Distance(aim, corner_aim) < 1.0;
+    int leg = status.target > 0 ? path.leg_cells[status.target - 1] : 0;
+
+    corner_tries = again ? corner_tries + 1 : 0;
+    corner_aim = aim;
+    corner_tic = leveltime;
+
+    if (corner_tries >= CORNER_FREE + CORNER_TRIES)
+    {
+        if (corner_tries == CORNER_FREE + CORNER_TRIES)
+        {
+            K_Log(K_LOG_NAV, K_LOG_INFO, "off the route at (%.0f,%.0f), round a corner from the "
+                  "way on - planned %d times to (%.0f,%.0f) to no end: on at it as it is",
+                  at.x, at.y, corner_tries, aim.x, aim.y);
+        }
+
+        return false;
+    }
+
+    M_snprintf(why, size, "off the route in cell %d at (%.0f,%.0f), round a corner from the "
+               "way on", cell, at.x, at.y);
+
+    if (corner_tries >= CORNER_FREE && leg > 0 && leg < path.num_cells)
+    {
+        K_Path_Avoid(path.portals[leg - 1], path.cells[leg - 1], AVOID_TICS);
+        M_snprintf(why + strlen(why), size - strlen(why), " again to (%.0f,%.0f) - the crossing "
+                   "into cell %d avoided for %d s", aim.x, aim.y, path.cells[leg],
+                   AVOID_TICS / TICRATE);
+    }
+
+    return true;
+}
+
 // Moves the target along as the player goes, by the cell it stands on.
 // Returns false if the route was replaced or failed. Off the route but
 // next to it, the player carries on; teleported, it goes on from that
@@ -3664,7 +3721,7 @@ static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
     int cell = pose->cell;
     int r = RouteIndex(cell);
     int limit;
-    char why[96];
+    char why[160];
 
     if ((r <= status.route_cell || !pose->onground) && OnJump(status.target))
     {
@@ -3726,14 +3783,13 @@ static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
                    cell, at.x, at.y);
         return Replan(at, why);
     }
-    else if (r < 0 && cell >= 0 && !StraightClear(at, RouteAim()))
+    else if (r < 0 && cell >= 0 && !StraightClear(at, RouteAim())
+          && CornerReplan(at, cell, why, sizeof(why)))
     {
         // Slipped into a cell beside the route, round a corner from the
         // target (E3M3: planned from just past the portal off a stair, the
         // player slid back onto the stair, and drove at the next waypoint
         // through the corner of the pillar beside the portal).
-        M_snprintf(why, sizeof(why), "off the route in cell %d at (%.0f,%.0f), round a "
-                   "corner from the way on", cell, at.x, at.y);
         return Replan(at, why);
     }
 
@@ -4759,6 +4815,8 @@ void K_Nav_Reset(void)
     escaping = false;
     stuck_level = 0;
     stray_teleports = 0;
+    corner_tic = -CORNER_AGAIN;
+    corner_tries = 0;
     paused = false;
     memset(&status, 0, sizeof(status));
     status.state = K_NAV_IDLE;
