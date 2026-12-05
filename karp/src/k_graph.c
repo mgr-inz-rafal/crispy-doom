@@ -2456,6 +2456,19 @@ static k_crossing_t JudgeHeights(int portal_index, int from, double *wait, doubl
             *wait = (double) (off - floor_a) / speed
                   + (plat != NULL && plat->status == waiting ? plat->count : 0)
                   + TurnWait(from_sector);
+
+            // A lift on its way down goes on to the bottom and waits there
+            // before it comes back up (T_PlatRaise): counted as if it were
+            // rising from where it is now, a ride back up looked all but
+            // free (MUJDOOM MAP02: lift 3, 24 above the bottom, its ride up
+            // onto the block tops round the start's pit 3 tics, the walk
+            // through at the bottom the longer way; it took 3.3 s).
+            if (plat != NULL && plat->status == down)
+            {
+                *wait = (double) (a->floorheight - plat->low) / plat->speed + plat->wait
+                      + (double) (off - plat->low) / speed + TurnWait(from_sector);
+            }
+
             return K_CROSS_RIDE;
         }
 

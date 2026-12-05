@@ -1124,6 +1124,29 @@ extern void A_CyberAttack();
 #define SPRINT_COST 0.1
 #define CHECK_TICS 6
 
+// What a way would take is soaked up to SOAK_COST - about a cacodemon ball
+// at full health - and weighs SOAK_EXCESS times as much beyond (Soaked; the
+// user, MUJDOOM MAP01: "sucking a single caco ball is good. But a couple of
+// them could be worth dodging" - on a pillar four cacodemon balls in 1.1 s
+// took the bot from 109 health to 17, each one taken as every way cost
+// more). A baron's ball, two of a cacodemon's, are dodged.
+#define SOAK_COST 30.0
+#define SOAK_EXCESS 3.0
+
+// With every way that can be walked still taking more than SOAK_COST, a
+// way off an edge is looked at too (DropWay: the user, "jump back the route
+// or even fall to the nukage if it costs one or two burns"): within
+// DROP_LOOK, onto a floor more than a step below that hurts no more than
+// DROP_HURT_MOST a burn, from where there is a way on to the route's end.
+// It costs DROP_COST - the ground given up, a burn's worth - and the burns
+// of DROP_BURNS on a floor that hurts.
+#define DROP_LOOK 64.0
+#define DROP_STEP 8.0
+#define DROP_PAST 24.0
+#define DROP_HURT_MOST 10.0
+#define DROP_COST 15.0
+#define DROP_BURNS 2.0
+
 // Out of a fight the way the route takes the player is judged the same way
 // (standing, when nav waits at a door, lift or switch, or has no goal);
 // when it would cost DODGE_MIN or more, so is each way at DODGE_SPEED, and
@@ -1235,6 +1258,38 @@ extern void A_CyberAttack();
 // Not begun only in sight of such - tried first: the bot went into the
 // start's room instead, three awake inside, dead in 10 s.
 #define HOLD_FIREPOWER 0.3
+
+// Holding short of a ledge (the user, MUJDOOM MAP01: fighting on a pillar,
+// cacodemons that could not come shooting at the bot, it soaked their balls
+// with no room to step aside - "don't go onto a narrow, exposed stretch
+// while awake monsters that shoot can see it; hold short of it on solid
+// ground first"). Walking the route on floor with room to step aside, when
+// within LEDGE_START along it a stretch of LEDGE_LENGTH or more begins
+// where the player would stand within LEDGE_NARROW of an edge it could drop
+// over (sampled every LEDGE_STEP, out to LEDGE_LOOK), and awake monsters
+// that shoot, LEDGE_RISK of them or more (their fights' cost), see it: the
+// route waits where the player is, and those in sight are fought from there
+// as any (HeldAt). Over once fewer have seen it for LEDGE_CLEAR (not held
+// short of again for LEDGE_AGAIN); after LEDGE_MOST, or LEDGE_HURT lost
+// meanwhile (holding does not answer what cannot be seen from here), the
+// ledge is gone onto, and not held short of again for HOLD_SKIP within
+// LEDGE_SKIP of it. Taken up again there within HOLD_SKIP of its end, a hold
+// keeps its first start and health, so LEDGE_MOST and LEDGE_HURT bound the
+// whole stay (Doom II MAP06: begun afresh seven times in 40 s for a revenant
+// across the pit, the bot soaked its missiles and was hit off a jump at
+// last). Not while making for an item (escape), nor bold.
+#define LEDGE_START 96.0
+#define LEDGE_LENGTH 48.0
+#define LEDGE_NARROW 24.0
+#define LEDGE_STEP 16.0
+#define LEDGE_LOOK 256.0
+#define LEDGE_RISK 15.0
+#define LEDGE_MOST (6 * TICRATE)
+#define LEDGE_HURT 25
+#define LEDGE_SKIP 128.0
+#define LEDGE_SAMPLES 16
+#define LEDGE_CLEAR TICRATE
+#define LEDGE_AGAIN (3 * TICRATE)
 
 // Ducking (the user: some threats are answered by getting
 // out of sight, not by dodging): an arch-vile winding up its flame (it
@@ -1413,6 +1468,13 @@ extern void A_CyberAttack();
 // for those with blows and 392 for those without (P_CheckMissileRange); the
 // Cyberdemon's rockets burst on the player from near, and the spider
 // mastermind's bullets spread.
+//
+// The chaingunner is feared as the worst of them, and its fight costs as a
+// baron's: a bullet every 4 tics, none of them dodged (the user, MUJDOOM
+// MAP01: "chaingunners are pretty deadly, which we didn't notice since most
+// of our test runs were on Doom 1 wads" - 121 of the health the bot lost
+// there, more than any other kind, much of it while other monsters were
+// shot at).
 typedef struct
 {
     mobjtype_t type;
@@ -1427,7 +1489,7 @@ static const kind_t kinds[] =
 {
     { MT_POSSESSED, "zombieman",         3.0,   5.0, true,    0.0 },
     { MT_SHOTGUY,   "shotgun guy",       4.0,  10.0, true,    0.0 },
-    { MT_CHAINGUY,  "chaingunner",       5.0,  20.0, true,    0.0 },
+    { MT_CHAINGUY,  "chaingunner",       6.0,  30.0, true,    0.0 },
     { MT_WOLFSS,    "Wolfenstein SS",    4.0,  10.0, true,    0.0 },
     { MT_SPIDER,    "spider mastermind", 6.0, 100.0, true,  512.0 },
     { MT_VILE,      "arch-vile",         6.0,  50.0, false, 384.0 },
@@ -1760,6 +1822,14 @@ static int battle_way = -1;
 // until when; the hold given up as its door shut, its start, and until when
 // it is taken up again from there.
 static boolean holding;
+static boolean ledge_holding;               // short of a ledge (LEDGE_*)
+static k_vec2_t ledge_at;                   // where the ledge begins
+static int ledge_since;
+static int ledge_health;                    // the player's, as the hold began
+static int ledge_clear;                     // tics no monster that shoots saw it
+static int ledge_stopped;                   // when the last hold was over
+static k_vec2_t ledge_skip_at;              // not held short of again
+static int ledge_skip_until;
 static int hold_area;
 static k_vec2_t hold_spot;
 static k_vec2_t hold_end;
@@ -2122,18 +2192,29 @@ static int ChainOf(int i)
     return i;
 }
 
+// Whether a barrel within BLAST_SAFE of the player standing at `at` is a
+// danger to it: its blast could see the player (a dead barrel is a quarter
+// of its height, BLAST_HEIGHT), or the gun could hit it (the user, E1M7:
+// through a door going up, the gun could hit a barrel 104 off that the blast
+// could not see yet, and the bot shot at it; a door is open by the time the
+// barrel goes off).
+static boolean BarrelNear(const barrel_t *barrel, k_vec2_t at, const mobj_t *player_mo)
+{
+    double eye = ToMap(player_mo->z) + ToMap(player_mo->height) * 0.75;
+
+    return barrel->live && AxisDistance(at, barrel->at) < BLAST_SAFE
+        && (K_Sight_Check(at.x, at.y, eye, barrel->at.x, barrel->at.y, barrel->z,
+                          barrel->z + BLAST_HEIGHT)
+            || K_Sight_Aim(at.x, at.y, GunHeight(player_mo), barrel->at.x, barrel->at.y,
+                           barrel->z, barrel->z + BARREL_HEIGHT));
+}
+
 // Which live barrels would set each other off, when the list changed
 // (live barrels stand still); and which chains are near the player: have a
-// barrel within BLAST_SAFE whose blast could see it (a dead barrel is a
-// quarter of its height, BLAST_HEIGHT), or that the gun could hit (the user,
-// E1M7: through a door going up, the gun could hit a barrel 104 off that the
-// blast could not see yet, and the bot shot at it; a door is open by the time
-// the barrel goes off).
+// barrel near it (BarrelNear).
 static void UpdateChains(boolean changed, const mobj_t *player_mo)
 {
     k_vec2_t me = { ToMap(player_mo->x), ToMap(player_mo->y) };
-    double eye = ToMap(player_mo->z) + ToMap(player_mo->height) * 0.75;
-    double gun = GunHeight(player_mo);
     int i, j;
 
     if (changed)
@@ -2169,12 +2250,7 @@ static void UpdateChains(boolean changed, const mobj_t *player_mo)
 
     for (i = 0; i < num_barrels; ++i)
     {
-        if (barrels[i].live && !chain_near[barrels[i].chain]
-         && AxisDistance(me, barrels[i].at) < BLAST_SAFE
-         && (K_Sight_Check(me.x, me.y, eye, barrels[i].at.x, barrels[i].at.y, barrels[i].z,
-                           barrels[i].z + BLAST_HEIGHT)
-             || K_Sight_Aim(me.x, me.y, gun, barrels[i].at.x, barrels[i].at.y, barrels[i].z,
-                            barrels[i].z + BARREL_HEIGHT)))
+        if (!chain_near[barrels[i].chain] && BarrelNear(&barrels[i], me, player_mo))
         {
             chain_near[barrels[i].chain] = true;
         }
@@ -3314,11 +3390,12 @@ static double FirepowerShare(int index)
                          : FIREPOWER_ALL;
 }
 
-// Whether the monster is fought from a hold's spot (HOLD_FIREPOWER): in
-// sight, awake, killed with no more than that share of the firepower.
+// Whether the monster is fought from a hold's spot (HOLD_FIREPOWER), or
+// from short of a ledge (LEDGE_*): in sight, awake, killed with no more
+// than that share of the firepower.
 static boolean HeldAt(int index)
 {
-    return holding && monsters[index].visible && monsters[index].awake
+    return (holding || ledge_holding) && monsters[index].visible && monsters[index].awake
         && !monsters[index].infighting && FirepowerShare(index) <= HOLD_FIREPOWER;
 }
 
@@ -5341,6 +5418,57 @@ static boolean OtherGun(const player_t *player, boolean pistol)
     return false;
 }
 
+// A gun that fires on - the chaingun, the plasma rifle - with fewer than
+// LOW_ROUNDS rounds left is running low (the user: "if chaingun has less
+// than 8 ammo, not use it unless no other choice"; MUJDOOM MAP02: 13
+// bullets at the start, spent on an imp and two zombiemen on the lift, the
+// chaingun ran dry as the shotgun guys came, and the switch, nearly a
+// second, cost 29 health). While a spare gun can fire (SpareFor), one
+// running low rates LOW_SHARE: not brought up, and one in hand put away at
+// once unless what it has left kills the target - the switch comes anyway
+// when it runs dry, and then in the fight. Between fights, one in hand is
+// put away for the spare (SpareSwitch), while nothing is shot at.
+#define LOW_ROUNDS 8
+#define LOW_SHARE 0.1
+
+// The super shotgun is not brought up for a zombieman, a shotgun guy or an
+// imp alone while a spare gun can fire: it rates FRY_SHARE then (the user:
+// "NOT using it for like single imps, but happily use it for hell knights,
+// cacos, etc. This should be a relaxed rule in order to avoid excessive
+// weapons switches") - in hand, it is fired at them all the same; a group
+// shot, a demon, a chaingunner (killed at a blow) are as before.
+#define FRY_SHARE 0.5
+
+static boolean RunningLow(const player_t *player, const weapon_t *weapon)
+{
+    return (weapon->weapon == wp_chaingun || weapon->weapon == wp_plasma)
+        && player->ammo[weaponinfo[weapon->weapon].ammo] < LOW_ROUNDS;
+}
+
+// A gun with ammo of its own, not running low, to use instead of the
+// weapon: not the pistol (bullets as the chaingun), nor rockets or the BFG,
+// kept for what they are for. The spare first in the order the engine
+// itself brings guns up in (P_CheckAmmo); NULL if none.
+static const weapon_t *SpareFor(const player_t *player, const weapon_t *weapon)
+{
+    static const weapontype_t order[] = { wp_plasma, wp_supershotgun, wp_chaingun, wp_shotgun };
+    ammotype_t ammo = weaponinfo[weapon->weapon].ammo;
+    int i;
+
+    for (i = 0; i < arrlen(order); ++i)
+    {
+        const weapon_t *spare = WeaponOf(order[i]);
+
+        if (spare != weapon && weaponinfo[spare->weapon].ammo != ammo
+         && Selectable(player, spare) && CanFire(player, spare) && !RunningLow(player, spare))
+        {
+            return spare;
+        }
+    }
+
+    return NULL;
+}
+
 // Whether rockets are for the monster: a tough one, or one bunched with
 // others - not a lost soul.
 static boolean RocketsFor(const k_monster_t *monster)
@@ -5413,7 +5541,9 @@ static boolean RocketRoom(const player_t *player, const k_monster_t *target)
 // near for rockets, and put away as the player backed off - a switch each
 // way, the fight going on without either), nor for a gun against one sawn
 // (Sawn); more for the chainsaw against what it is for, and for a group shot
-// what it does to all of them (GroupRating), whatever is kept.
+// what it does to all of them (GroupRating), whatever is kept; LOW_SHARE for
+// a gun running low (RunningLow) while a spare can fire, FRY_SHARE to bring
+// the super shotgun up for a weak one alone.
 static double Preference(const player_t *player, const weapon_t *weapon,
                          const k_monster_t *monster, boolean pistol_right, boolean in_hand)
 {
@@ -5438,6 +5568,23 @@ static double Preference(const player_t *player, const weapon_t *weapon,
      && !RocketRoom(player, monster) && OtherGun(player, true))
     {
         return 0.0;
+    }
+
+    if (RunningLow(player, weapon) && SpareFor(player, weapon) != NULL
+     && (!in_hand
+         || player->ammo[weaponinfo[weapon->weapon].ammo]
+            * ShotDamage(player, weapon, monster->distance, monster->radius, monster)
+            < monster->health))
+    {
+        rating *= LOW_SHARE;
+    }
+
+    if (weapon->weapon == wp_supershotgun && !in_hand && !group
+     && (monster->type == MT_POSSESSED || monster->type == MT_SHOTGUY
+         || monster->type == MT_TROOP)
+     && SpareFor(player, weapon) != NULL)
+    {
+        rating *= FRY_SHARE;
     }
 
     if (weapon->reach > 0.0 && !MeleeWorth(player, weapon, monster, in_hand))
@@ -6110,10 +6257,37 @@ static boolean Walkable(k_vec2_t at, double floor, boolean hurts)
     return Steppable(at, floor, hurts, EDGE_MARGIN);
 }
 
+// A way off an edge is followed (drop_steps, DropWay): any floor below is
+// stepped on, a step up or a wall still holds the player.
+static boolean drop_steps;
+
+static boolean DropStep(k_vec2_t at, double floor)
+{
+    int cell = K_Map_CellAt(at.x, at.y);
+    int i;
+
+    if (cell < 0 || K_Map_CellBlock(cell) >= 0 || IntoCrusher(at)
+     || K_Map_CellFloor(cell) > floor + MAX_CLIMB
+     || K_Graph_StepClearance(at, PLAYER_RADIUS + 1.0, standing_at) < PLAYER_RADIUS + 1.0)
+    {
+        return false;
+    }
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        if (Distance(at, monsters[i].at) < monsters[i].radius + PLAYER_RADIUS + 4.0)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // Where moving at (vx, vy) takes the player over the next K_THREAT_TICS:
 // from now, as nav would steer it (K_Nav_Simulate), facing face if not
-// NULL; held where it could not step on (Steppable, every CHECK_TICS).
-// Returns how many points it gave.
+// NULL; held where it could not step on (Steppable, every CHECK_TICS; off
+// an edge, DropStep). Returns how many points it gave.
 static int MovePath(k_vec2_t me, double vx, double vy, const double *face, double floor,
                     boolean hurts, double edge, k_vec2_t *path)
 {
@@ -6123,7 +6297,7 @@ static int MovePath(k_vec2_t me, double vx, double vy, const double *face, doubl
 
     for (t = CHECK_TICS - 1; t < tics && (vx != 0.0 || vy != 0.0); t += CHECK_TICS)
     {
-        if (!Steppable(path[t], floor, hurts, edge))
+        if (drop_steps ? !DropStep(path[t], floor) : !Steppable(path[t], floor, hurts, edge))
         {
             for (k = t - CHECK_TICS + 1; k < tics; ++k)
             {
@@ -6159,6 +6333,128 @@ static void ExpectMove(k_vec2_t me, double vx, double vy, const double *face, do
     int tics = MovePath(me, vx, vy, face, floor, hurts, edge, path);
 
     K_Threat_Expect(path, tics, floor);
+}
+
+static boolean Trips(k_vec2_t a, k_vec2_t b);
+
+// What a way's cost weighs (SOAK_COST).
+static double Soaked(double cost)
+{
+    return cost + SOAK_EXCESS * SDL_max(0.0, cost - SOAK_COST);
+}
+
+// A way off an edge along (ux, uy) (DROP_LOOK): over the player's own floor
+// - no trip, nothing in the way - to a floor more than a step below; where
+// it lands, DROP_PAST past the edge, one that hurts no more than
+// DROP_HURT_MOST a burn (32 tics). Returns what the drop costs (DROP_COST,
+// the burns), -1 if there is no such way; *land gets where it lands. The way
+// on from there is DropWayOn's.
+static double DropWay(k_vec2_t me, double ux, double uy, double floor, k_vec2_t *land)
+{
+    const k_map_t *map = K_Map_Get();
+    k_vec2_t last = me;
+    double r;
+
+    for (r = DROP_STEP; r <= DROP_LOOK; r += DROP_STEP)
+    {
+        k_vec2_t at = { me.x + ux * r, me.y + uy * r };
+        int cell = K_Map_CellAt(at.x, at.y);
+        double burn;
+
+        if (cell < 0 || Trips(last, at) || !DropStep(at, floor))
+        {
+            return -1.0;
+        }
+
+        if (K_Map_CellFloor(cell) >= floor - MAX_CLIMB)
+        {
+            last = at;
+            continue;
+        }
+
+        land->x = at.x + ux * DROP_PAST;
+        land->y = at.y + uy * DROP_PAST;
+        cell = K_Map_CellAt(land->x, land->y);
+
+        if (cell < 0 || !DropStep(*land, floor))
+        {
+            return -1.0;
+        }
+
+        burn = K_Map_FloorDamage(map->subsectors[map->cells[cell].subsector].sector) * 32.0;
+        return burn > DROP_HURT_MOST ? -1.0 : DROP_COST + DROP_BURNS * burn;
+    }
+
+    return -1.0;
+}
+
+// Whether there is a way on from where a drop lands to the route's end: no
+// drop into a pit with no way out.
+static boolean DropWayOn(k_vec2_t land)
+{
+    static k_path_t probe;
+    const k_path_t *route = K_Nav_GetPath();
+
+    if (route == NULL || route->num_points < 1)
+    {
+        return false;
+    }
+
+    K_Path_Find(&probe, land, -1, route->points[route->num_points - 1]);
+    return probe.result == K_PATH_FOUND;
+}
+
+// The cheapest way off an edge (DropWay), moving at DODGE_SPEED: what it
+// would take, soaked (Soaked), and the drop's own cost, against `beat`.
+// Returns the way, -1 if none beats it or none has a way on (DropWayOn,
+// looked at for the cheapest only); *cost gets its cost.
+static int CheapestDrop(k_vec2_t me, const double *face, double floor, boolean hurts, double beat,
+                        double *cost)
+{
+    k_vec2_t land, best_land = me;
+    int best = -1, k;
+
+    *cost = beat;
+
+    for (k = 0; k < MOVE_WAYS; ++k)
+    {
+        double ux = cos(k * 2.0 * K_PI / MOVE_WAYS), uy = sin(k * 2.0 * K_PI / MOVE_WAYS);
+        double drop = DropWay(me, ux, uy, floor, &land);
+
+        if (drop < 0.0)
+        {
+            continue;
+        }
+
+        drop_steps = true;
+        drop += Soaked(MoveCost(me, ux * DODGE_SPEED, uy * DODGE_SPEED, face, floor, hurts, 0.0,
+                                NULL));
+        drop_steps = false;
+
+        if (drop < *cost)
+        {
+            *cost = drop;
+            best = k;
+            best_land = land;
+        }
+    }
+
+    return best >= 0 && DropWayOn(best_land) ? best : -1;
+}
+
+// The drop taken, logged once a way.
+static void LogDrop(int way, double stay, double drop)
+{
+    static int logged_tic = -100, logged_way = -1;
+
+    if (way != logged_way || leveltime - logged_tic > TICRATE)
+    {
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, "dropping off the edge to dodge - staying up would take "
+              "about %.0f, the drop %.0f", stay, drop);
+    }
+
+    logged_tic = leveltime;
+    logged_way = way;
 }
 
 // This tic's exposers (EXPOSE_WEIGHT): the MAX_EXPOSERS costliest awake
@@ -6372,12 +6668,18 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
     double tx = target->at.x - me.x, ty = target->at.y - me.y;
     double length = sqrt(tx * tx + ty * ty);
     double face = atan2(ty, tx);
-    double sx, sy, best_score = -1e9;
+    double sx, sy, best_score = -1e9, best_threat = 0.0;
     double pusher_keep[MAX_PUSHERS];
     int pushers[MAX_PUSHERS];
     int num_pushers = 0;
     boolean found = false;
     int k, i, s;
+
+    // No nearer an edge than the player is already, as out of a fight
+    // (DodgeWay): on a strip narrower than twice EDGE_MARGIN no way could
+    // be walked at all, and the player stood in what flew at it (MUJDOOM
+    // MAP01, the cacodemons' balls on a pillar).
+    double edge = SDL_min(EDGE_MARGIN, K_Graph_DropDistance(me, floor, EDGE_MARGIN));
     k_vec2_t was = { 0.0, 0.0 };
     double was_speed = sqrt(move.x * move.x + move.y * move.y);
     int bfg_cone[MAX_BFG_CONE];
@@ -6494,22 +6796,24 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
         double ux = cos(angle), uy = sin(angle);
         k_vec2_t near = { me.x + ux * MOVE_LOOK * 0.5, me.y + uy * MOVE_LOOK * 0.5 };
         k_vec2_t far = { me.x + ux * MOVE_LOOK, me.y + uy * MOVE_LOOK };
-        double score, from_anchor, speed = STRAFE_SPEED, dodge = 0.0;
+        double score, from_anchor, speed = STRAFE_SPEED, dodge = 0.0, threat = 0.0;
 
-        if (!Walkable(near, floor, hurts) || !Walkable(far, floor, hurts) || Trips(me, far))
+        if (!Steppable(near, floor, hurts, edge) || !Steppable(far, floor, hurts, edge)
+         || Trips(me, far))
         {
             continue;
         }
 
         for (s = 0; threats && s < arrlen(speeds); ++s)
         {
-            double here = -THREAT_WEIGHT * MoveCost(me, ux * speeds[s], uy * speeds[s], &face,
-                                                    floor, hurts, EDGE_MARGIN, NULL)
-                        - (s > 0 ? SPRINT_COST : 0.0);
+            double cost = MoveCost(me, ux * speeds[s], uy * speeds[s], &face, floor, hurts, edge,
+                                   NULL);
+            double here = -THREAT_WEIGHT * Soaked(cost) - (s > 0 ? SPRINT_COST : 0.0);
 
             if (s == 0 || here > dodge)
             {
                 dodge = here;
+                threat = cost;
                 speed = speeds[s];
             }
         }
@@ -6588,16 +6892,42 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
         if (score > best_score)
         {
             best_score = score;
+            best_threat = threat;
             move.x = ux * speed;
             move.y = uy * speed;
             found = true;
         }
     }
 
-    // Hemmed in, the player stands.
+    // Hemmed in, the player stands. Every way taking more than SOAK_COST -
+    // standing, if none can be walked: off an edge, if that weighs less
+    // (DROP_*), whatever else the ways scored.
+    if (threats && !found)
+    {
+        best_threat = MoveCost(me, 0.0, 0.0, &face, floor, hurts, edge, NULL);
+    }
+
+    if (threats && best_threat > SOAK_COST)
+    {
+        double drop_cost;
+        int drop = CheapestDrop(me, &face, floor, hurts, Soaked(best_threat), &drop_cost);
+
+        if (drop >= 0)
+        {
+            LogDrop(drop, Soaked(best_threat), drop_cost);
+            move.x = cos(drop * 2.0 * K_PI / MOVE_WAYS) * DODGE_SPEED;
+            move.y = sin(drop * 2.0 * K_PI / MOVE_WAYS) * DODGE_SPEED;
+            found = true;
+            drop_steps = true;
+            ExpectMove(me, move.x, move.y, &face, floor, hurts, 0.0);
+            drop_steps = false;
+            return;
+        }
+    }
+
     if (threats)
     {
-        ExpectMove(me, move.x, move.y, &face, floor, hurts, EDGE_MARGIN);
+        ExpectMove(me, move.x, move.y, &face, floor, hurts, edge);
     }
 
     // Going the other way after all (a wall, a monster): strafe that way.
@@ -6699,6 +7029,28 @@ static int DodgeWay(const player_t *player, k_vec2_t velocity, boolean sidestep,
         {
             best_cost = cost;
             best = k;
+        }
+    }
+
+    // Every way taking more than SOAK_COST: off an edge, if that weighs less
+    // (DROP_*). The route waits; once down, it is planned again from there.
+    if (best_cost > SOAK_COST)
+    {
+        double drop_cost;
+        int drop;
+
+        FindTrips(me, DROP_LOOK + DROP_PAST + PLAYER_RADIUS);
+        drop = CheapestDrop(me, face, floor, hurts, Soaked(best_cost), &drop_cost);
+
+        if (drop >= 0)
+        {
+            LogDrop(drop, Soaked(best_cost), drop_cost);
+            *on_way = false;
+            drop_steps = true;
+            ExpectMove(me, cos(drop * 2.0 * K_PI / MOVE_WAYS) * DODGE_SPEED,
+                       sin(drop * 2.0 * K_PI / MOVE_WAYS) * DODGE_SPEED, face, floor, hurts, 0.0);
+            drop_steps = false;
+            return drop;
         }
     }
 
@@ -8321,6 +8673,280 @@ static void UpdateHold(const player_t *player)
     }
 }
 
+// A ledge on the route ahead (LEDGE_*): within `start` of me along the
+// route, LEDGE_LENGTH long or more, walked legs only, the player's own spot
+// with room to step aside. Its points, every LEDGE_STEP, and their floors go
+// to `samples`, `floors` (up to LEDGE_SAMPLES); returns how many, 0 if none.
+static int FindLedge(k_vec2_t me, double floor, double start, k_vec2_t *samples, double *floors)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    k_vec2_t from = me;
+    double along = 0.0, begun = -1.0;
+    int num_samples = 0, i;
+
+    if (path == NULL || nav->state != K_NAV_DRIVING
+     || K_Graph_DropDistance(me, floor, LEDGE_NARROW) < LEDGE_NARROW)
+    {
+        return 0;
+    }
+
+    for (i = SDL_max(nav->target, 1); i < path->num_points && along < LEDGE_LOOK; ++i)
+    {
+        k_vec2_t to = path->points[i];
+        double length = Distance(from, to), d;
+
+        if (path->legs[i - 1] != K_LEG_WALK)
+        {
+            break;
+        }
+
+        for (d = LEDGE_STEP - fmod(along, LEDGE_STEP); d <= length && along + d < LEDGE_LOOK;
+             d += LEDGE_STEP)
+        {
+            k_vec2_t p = { from.x + (to.x - from.x) * d / SDL_max(length, 1e-6),
+                           from.y + (to.y - from.y) * d / SDL_max(length, 1e-6) };
+            int cell = K_Map_CellAt(p.x, p.y);
+            double f = cell >= 0 ? K_Map_CellFloor(cell) : floor;
+            boolean narrow = cell >= 0 && K_Graph_DropDistance(p, f, LEDGE_NARROW) < LEDGE_NARROW;
+
+            if (narrow && begun < 0.0)
+            {
+                if (along + d > start)
+                {
+                    return 0;
+                }
+
+                begun = along + d;
+            }
+
+            if (begun >= 0.0 && !narrow)
+            {
+                break;
+            }
+
+            if (begun >= 0.0 && num_samples < LEDGE_SAMPLES)
+            {
+                samples[num_samples] = p;
+                floors[num_samples++] = f;
+            }
+        }
+
+        if (begun >= 0.0 && d <= length)
+        {
+            break;
+        }
+
+        along += length;
+        from = to;
+    }
+
+    return begun >= 0.0 && (num_samples - 1) * LEDGE_STEP >= LEDGE_LENGTH ? num_samples : 0;
+}
+
+// What the awake monsters that shoot and see a ledge's first, middle or last
+// point would cost (their fights').
+static double LedgeRisk(const k_vec2_t *samples, const double *floors, int num_samples)
+{
+    double risk = 0.0;
+    int i, k;
+
+    for (i = 0; i < num_monsters && num_samples > 0; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+        double eye = monster->z + monster->height * 0.75;
+
+        if (!monster->awake || monster->infighting || BitesOnly(monster->type)
+         || Kind(monster->type)->cost <= 0.0 || monster->distance > TARGET_REACH)
+        {
+            continue;
+        }
+
+        for (k = 0; k < 3; ++k)
+        {
+            int s = k == 0 ? 0 : k == 1 ? num_samples / 2 : num_samples - 1;
+
+            if (K_Sight_Check(monster->at.x, monster->at.y, eye, samples[s].x, samples[s].y,
+                              floors[s], floors[s] + PLAYER_HEIGHT))
+            {
+                risk += Kind(monster->type)->cost;
+                break;
+            }
+        }
+    }
+
+    return risk;
+}
+
+// How far a point is from the segment a-b.
+static double SegmentDistance(k_vec2_t a, k_vec2_t b, k_vec2_t p)
+{
+    double dx = b.x - a.x, dy = b.y - a.y;
+    double length2 = dx * dx + dy * dy;
+    double t = length2 > 1e-12 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / length2 : 0.0;
+    k_vec2_t on;
+
+    t = SDL_max(0.0, SDL_min(t, 1.0));
+    on.x = a.x + dx * t;
+    on.y = a.y + dy * t;
+    return Distance(on, p);
+}
+
+// Whether the route still goes over the ledge held short of: a leg ahead,
+// within LEDGE_START + LEDGE_LOOK along it, passing within LEDGE_STEP of
+// where it begins.
+static boolean RouteOverLedge(k_vec2_t me)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    k_vec2_t from = me;
+    double along = 0.0;
+    int i;
+
+    if (path == NULL || nav->state != K_NAV_DRIVING)
+    {
+        return false;
+    }
+
+    for (i = SDL_max(nav->target, 1); i < path->num_points && along < LEDGE_START + LEDGE_LOOK;
+         ++i)
+    {
+        if (SegmentDistance(from, path->points[i], ledge_at) < LEDGE_STEP)
+        {
+            return true;
+        }
+
+        along += Distance(from, path->points[i]);
+        from = path->points[i];
+    }
+
+    return false;
+}
+
+static void StopLedgeHold(const char *why, int skip_tics)
+{
+    if (!ledge_holding)
+    {
+        return;
+    }
+
+    ledge_holding = false;
+    K_Log(K_LOG_COMBAT, K_LOG_INFO, "onto the narrow way at (%.0f,%.0f) after holding %.1f s - %s",
+          ledge_at.x, ledge_at.y, (double) (leveltime - ledge_since) / TICRATE, why);
+    ledge_stopped = leveltime;
+
+    // A shorter skip leaves a longer one standing (the way changing for a
+    // moment wiped out the HOLD_SKIP of a ledge held long enough).
+    if (leveltime + skip_tics > ledge_skip_until)
+    {
+        ledge_skip_at = ledge_at;
+        ledge_skip_until = leveltime + skip_tics;
+    }
+
+    if (!battle && !dodging && !ducking && !holding)
+    {
+        move.x = move.y = 0.0;
+        K_Nav_Pause(0);
+    }
+}
+
+// Holding short of a ledge (LEDGE_*): begun, kept or over; standing, out of
+// a fight and dodging. The ledge's points found as it begins are looked at
+// till it is over, wherever the fight takes the player meanwhile: judged
+// again from where the player stood, the hold was over and begun again
+// tic after tic (MUJDOOM MAP02, 23 times in a run).
+static void UpdateLedgeHold(const player_t *player)
+{
+    static k_vec2_t samples[LEDGE_SAMPLES];
+    static double floors[LEDGE_SAMPLES];
+    static int num_samples;
+    double floor = ToMap(player->mo->floorz);
+    k_vec2_t me = { ToMap(player->mo->x), ToMap(player->mo->y) };
+    k_vec2_t found[LEDGE_SAMPLES];
+    double found_floors[LEDGE_SAMPLES];
+    double risk;
+    boolean again;
+    int count;
+
+    if (ledge_holding)
+    {
+        risk = LedgeRisk(samples, floors, num_samples);
+        ledge_clear = risk < LEDGE_RISK ? ledge_clear + 1 : 0;
+
+        if (escape || holding)
+        {
+            StopLedgeHold(escape ? escape_why : "holding short of an area", 0);
+        }
+        else if (!battle && !dodging && !ducking && !RouteOverLedge(me))
+        {
+            StopLedgeHold("the way changed", 0);
+        }
+        else if (ledge_clear >= LEDGE_CLEAR)
+        {
+            StopLedgeHold("no monster that shoots sees it now", LEDGE_AGAIN);
+        }
+        else if (leveltime - ledge_since >= LEDGE_MOST)
+        {
+            StopLedgeHold("held long enough", HOLD_SKIP);
+        }
+        else if (ledge_health - player->health >= LEDGE_HURT)
+        {
+            StopLedgeHold("under fire, holding here does not answer it", HOLD_SKIP);
+        }
+        else if (!battle && !dodging && !ducking)
+        {
+            move.x = move.y = 0.0;
+        }
+
+        return;
+    }
+
+    if (holding || escape || bold || dodging || ducking || !K_Nav_CanPause() || K_Nav_Waiting())
+    {
+        return;
+    }
+
+    count = FindLedge(me, floor, LEDGE_START, found, found_floors);
+
+    if (count == 0
+     || (leveltime < ledge_skip_until && Distance(found[0], ledge_skip_at) < LEDGE_SKIP)
+     || (risk = LedgeRisk(found, found_floors, count)) < LEDGE_RISK)
+    {
+        return;
+    }
+
+    again = leveltime - ledge_stopped < HOLD_SKIP && Distance(found[0], ledge_at) < LEDGE_SKIP;
+
+    if (again && (leveltime - ledge_since >= LEDGE_MOST
+               || ledge_health - player->health >= LEDGE_HURT))
+    {
+        return;
+    }
+
+    memcpy(samples, found, count * sizeof(*samples));
+    memcpy(floors, found_floors, count * sizeof(*floors));
+    num_samples = count;
+    ledge_holding = true;
+    ledge_at = found[0];
+    ledge_clear = 0;
+    K_Nav_Pause(1);
+
+    if (!again)
+    {
+        ledge_since = leveltime;
+        ledge_health = player->health;
+    }
+
+    if (!battle)
+    {
+        move.x = move.y = 0.0;
+    }
+
+    K_Log(K_LOG_COMBAT, K_LOG_INFO, "holding short of the narrow way at (%.0f,%.0f)%s - monsters "
+          "that shoot see it (danger %.0f): fighting them from here first", ledge_at.x,
+          ledge_at.y, again ? " again" : "", risk);
+}
+
 // What a duck is out of the sight of (DUCK_REPLAN): a monster winding up
 // its blow, or a homing missile.
 typedef struct
@@ -9267,6 +9893,9 @@ void K_Combat_Reset(void)
     missile_on_way = false;
     battle_way = -1;
     holding = false;
+    ledge_holding = false;
+    ledge_skip_until = 0;
+    ledge_stopped = -HOLD_SKIP;
     hold_fire = 0;
     hold_fire_what = NULL;
     hold_skip_area = -1;
@@ -9321,6 +9950,7 @@ void K_Combat_Tick(int driving)
         battle = false;
         status.battle = false;
         holding = false;
+        ledge_holding = false;
         status.holding = false;
         status.hold_area = -1;
         status.creeping = false;
@@ -9381,6 +10011,7 @@ void K_Combat_Tick(int driving)
         UpdateRetreat(player);
         UpdateDodge(player);
         UpdateHold(player);
+        UpdateLedgeHold(player);
         UpdateDuck(player);
     }
     else
@@ -9766,15 +10397,19 @@ static void ShotLeaves(const k_pose_t *pose, const weapon_t *weapon, k_vec2_t at
     *facing = atan2(at.y - from->y, at.x - from->x);
 }
 
-// Whether a barrel of the chain stands within BLAST_SAFE of the spot.
-static boolean ChainNearAt(int chain, k_vec2_t at)
+// Whether a barrel of the chain is near the player at the spot (BarrelNear):
+// within BLAST_SAFE and in sight, as the brain picks its spots to shoot from
+// (k_brain.c BarrelSpots). Without the sight, a spot out of a barrel's sight
+// but within BLAST_SAFE of it was picked and never fired from (Doom II
+// MAP23's exit: 10 s at each of two spots, 20 s lost; MUJDOOM MAP01's
+// barrel before switch 275).
+static boolean ChainNearAt(int chain, k_vec2_t at, const mobj_t *player_mo)
 {
     int i;
 
     for (i = 0; i < num_barrels; ++i)
     {
-        if (barrels[i].live && barrels[i].chain == chain
-         && AxisDistance(at, barrels[i].at) < BLAST_SAFE)
+        if (barrels[i].chain == chain && BarrelNear(&barrels[i], at, player_mo))
         {
             return true;
         }
@@ -9852,7 +10487,7 @@ static void FireAtBarrel(const player_t *player, const k_pose_t *pose, int tic,
              || !RocketClear(player, leaves, leaves_facing, Distance(leaves, barrel->at),
                              BARREL_RADIUS, Distance(leaves, barrel->at) - BARREL_RADIUS
                              - ROCKET_RADIUS, barrel->z + BARREL_HEIGHT * 0.5, NULL)))
-     || ChainNearAt(barrel->chain, leaves)
+     || ChainNearAt(barrel->chain, leaves, player->mo)
      || BarrelAtRisk(player, from, facing, weapon, barrel->at, weapon->taps)
      || BarrelAtRisk(player, leaves, leaves_facing, weapon, barrel->at, weapon->taps)
      || !K_Sight_Aim(from.x, from.y, GunHeight(player->mo),
@@ -9867,6 +10502,29 @@ static void FireAtBarrel(const player_t *player, const k_pose_t *pose, int tic,
     Pressed(player, weapon, barrel->mo, barrel->at, tic);
 }
 
+// Between fights, nothing shot at: a gun in hand running low put away for
+// the spare (RunningLow), so the switch is not left for the next fight.
+static void SpareSwitch(const player_t *player, k_command_t *command)
+{
+    const weapon_t *weapon = WeaponOf(player->readyweapon);
+    const weapon_t *spare;
+
+    if (weapon == NULL || battle || player->pendingweapon != wp_nochange
+     || leveltime - last_switch < SWITCH_TICS || !RunningLow(player, weapon)
+     || K_Nav_GetStatus()->action == K_ACTION_SHOOT
+     || (spare = SpareFor(player, weapon)) == NULL)
+    {
+        return;
+    }
+
+    command->change = 1;
+    command->weapon = spare->slot;
+    last_switch = leveltime;
+    K_Log(K_LOG_COMBAT, K_LOG_INFO, "putting the %s away between fights, %d rounds left - "
+          "bringing up the %s", weapon->name, player->ammo[weaponinfo[weapon->weapon].ammo],
+          spare->name);
+}
+
 void K_Combat_Fire(int tic, k_command_t *command)
 {
     const player_t *player = &players[consoleplayer];
@@ -9876,6 +10534,12 @@ void K_Combat_Fire(int tic, k_command_t *command)
     k_vec2_t from, at, leaves, leaves_at;
     double distance, facing, tolerance, leaves_facing;
     boolean accurate;
+
+    if (status.target < 0 && barrel_target < 0 && !status.died && !command->use
+     && !command->attack && !command->change)
+    {
+        SpareSwitch(player, command);
+    }
 
     // At a gun switch nav has the weapon it needs up; not while fighting,
     // when nav waits.
@@ -10388,7 +11052,7 @@ void K_Combat_LogSummary(void)
 
 int K_Combat_Move(double *vx, double *vy)
 {
-    if (!battle && !dodging && !holding && !ducking)
+    if (!battle && !dodging && !holding && !ledge_holding && !ducking)
     {
         return 0;
     }

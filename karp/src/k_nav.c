@@ -3238,6 +3238,41 @@ static boolean UpdateUseAction(void)
 static boolean Replan(k_vec2_t at, const char *why);
 static boolean ShortOfLine(k_vec2_t at);
 
+// Whether the lift the crossing out of route cell r leads onto, called
+// down, has a way off at the bottom besides back where the player comes
+// from: an open crossing out of its cell into a sector neither its own nor
+// that one's - a lift set in a gap between two floors, walked through.
+static boolean WayOffBelow(int r)
+{
+    const k_graph_t *graph = K_Graph_Get();
+    int lift, from_sector, lift_sector, i, end;
+
+    if (r < 0 || r + 1 >= path.num_cells)
+    {
+        return false;
+    }
+
+    lift = path.cells[r + 1];
+    from_sector = RouteSector(r);
+    lift_sector = RouteSector(r + 1);
+    end = graph->first_link[lift] + graph->link_count[lift];
+
+    for (i = graph->first_link[lift]; i < end; ++i)
+    {
+        const k_map_t *map = K_Map_Get();
+        int sector = map->subsectors[map->cells[graph->links[i].neighbor].subsector].sector;
+
+        if (sector != from_sector && sector != lift_sector
+         && graph->portals[graph->links[i].portal].jump < 0
+         && K_Graph_CanCross(graph->links[i].portal, lift) == K_CROSS_OPEN)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Works the door or lift at the next crossing that is not open, if the
 // player has got to it. Returns false if the route was replaced or failed.
 static boolean UpdateAction(k_vec2_t at, double speed)
@@ -3258,10 +3293,28 @@ static boolean UpdateAction(k_vec2_t at, double speed)
     if (action.kind != K_ACTION_NONE && action.route_cell != r)
     {
         // The crossing it worked on is open now: done. (Or the player was
-        // pushed back to an earlier one: start over there.)
+        // pushed back to an earlier one: start over there.) A lift called
+        // down that has a way off at the bottom too (WayOffBelow) is boarded
+        // with the route planned again as things are now: planned with it
+        // up, the route could ride it back up onto the floors beside it,
+        // where walking through at the bottom is the way (MUJDOOM MAP02: the
+        // start's pit shut by a lift 16 thick; the bot rode it 3.3 s back up
+        // onto the block tops round the pit, 72 high and narrow, and fought
+        // the pack that came from there). Not any lift: planned again at the
+        // bottom of Doom II MAP20's lift 33, the route took a jump off its
+        // top instead of the way off it, 7 s slower.
         if (r < 0 || r > action.route_cell)
         {
+            boolean lift = action.kind == K_ACTION_LIFT && WayOffBelow(action.route_cell);
+            int sector = action.sector;
+
             FinishAction();
+
+            if (lift)
+            {
+                M_snprintf(why, sizeof(why), "the lift (sector %d) is down", sector);
+                return Replan(at, why);
+            }
         }
         else
         {
@@ -4359,10 +4412,22 @@ static void UpdateWiggle(k_vec2_t at, const k_pose_t *pose)
 }
 
 // For the stuck line: the floor the player stands on, when it is not the one
-// under its middle (hanging over an edge).
+// under its middle (hanging over an edge); the waypoint it drives to, and
+// how fast it moves; and a solid thing - a monster, a barrel, a decoration -
+// within STUCK_LOOK ahead, its box within STUCK_TOUCH of the player's (the
+// user, MUJDOOM MAP02: stuck three times on open floor, nothing in the map
+// there, and the log could not tell why).
+#define STUCK_LOOK 48.0
+#define STUCK_TOUCH 4.0
+
 static void StandingText(k_vec2_t at, const k_pose_t *pose, char *buf, int buf_len)
 {
     int cell = K_Map_CellAt(at.x, at.y);
+    k_vec2_t to = status.target >= 0 && status.target < path.num_points
+                ? path.points[status.target] : goal;
+    double length = SDL_max(Distance(at, to), 1e-6);
+    k_vec2_t way[2];
+    k_inway_t found;
 
     buf[0] = '\0';
 
@@ -4370,6 +4435,18 @@ static void StandingText(k_vec2_t at, const k_pose_t *pose, char *buf, int buf_l
     {
         M_snprintf(buf, buf_len, ", standing at %.0f over the floor at %.0f", pose->floor,
                    CellFloor(cell));
+    }
+
+    M_snprintf(buf + strlen(buf), buf_len - strlen(buf), ", driving to (%.0f,%.0f) at %.1f",
+               to.x, to.y, sqrt(pose->momx * pose->momx + pose->momy * pose->momy));
+    way[0] = at;
+    way[1].x = at.x + (to.x - at.x) / length * STUCK_LOOK;
+    way[1].y = at.y + (to.y - at.y) / length * STUCK_LOOK;
+
+    if (K_Map_ThingInWay(way, 2, pose->floor, STUCK_TOUCH, 0.0, &found))
+    {
+        M_snprintf(buf + strlen(buf), buf_len - strlen(buf), ", the %s at (%.0f,%.0f) in the way",
+                   InWayName(&found), found.at.x, found.at.y);
     }
 }
 
@@ -4379,7 +4456,7 @@ k_navstate_t K_Nav_Tick(void)
     k_vec2_t at;
     k_inway_t found;
     boolean teleported;
-    char text[160];
+    char text[K_LOG_LINE_LEN];
 
     if (status.state != K_NAV_DRIVING || !K_Map_GetPlayer(&pose))
     {
@@ -4544,7 +4621,7 @@ k_navstate_t K_Nav_Tick(void)
     }
     else if (Stuck(at))
     {
-        char standing[64];
+        char standing[160];
         boolean step;
         int level;
 
