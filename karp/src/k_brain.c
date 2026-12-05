@@ -363,9 +363,11 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 // and crushed in; "imagine the bot needs a BFG"): a goal's spot - a key, a
 // switch, an item, a place - with the way from it back to where the player
 // is shut where a switch or walk-over line opens it, none of whose spots can
-// be reached from there, only from here: that fix first (WayOut), as a
-// human presses the switch that raises the pit's floor and then goes for
-// what lies in it. Looked at once a goal, as it is planned (out_checked); an
+// be reached from there, only from here - and what it moves stays, not a
+// lift or a door that goes back by itself (FixPasses): that fix first
+// (WayOut), as a human presses the switch that raises the pit's floor and
+// then goes for what lies in it. Looked at once a goal, as it is planned
+// (out_checked); an
 // item or a place with its way on out so is gone for through that fix
 // (ItemDetour). The fix worked, its sector settled (OUT_SETTLE at most,
 // looked at every OUT_LOOK), the way out is looked at again: a fix may do
@@ -4606,6 +4608,14 @@ static wayout_t WayOut(k_vec2_t spot, k_vec2_t to, k_vec2_t start, int start_cel
         }
     }
 
+    // Worked from outside, a lift or a door that goes back by itself
+    // (FixPasses) keeps no way out open: it is back as it was before the
+    // player comes back to it (MUJDOOM MAP02, lift 59: ItemDetour).
+    if (FixPasses(type, param, want))
+    {
+        return WAY_OUT_SHUT;
+    }
+
     for (i = 0; i < count; ++i)
     {
         K_Path_Find(&fix_probe, start, start_cell, fix_candidates[fix_order[i]].at);
@@ -4782,6 +4792,24 @@ static boolean ItemDetour(k_vec2_t start, int cell, k_vec2_t spot, k_vec2_t end,
         }
 
         there = to_fix + FIX_WORK + K_Path_LeastWay(at, spot);
+    }
+
+    // Out through the fix worked for the way in, a lift or a door that goes
+    // back by itself (FixPasses): back as it was by the time the player
+    // comes out, it is worked again from in there (WayOut: inside) - or the
+    // player is shut in (MUJDOOM MAP02: lift 59 lowered by walk-over line
+    // 306 at its top for a box of rockets 900 units past its foot, its one
+    // switch below, an S1, spent on the first trip up).
+    else if (*fixed && probe.result != K_PATH_FOUND && FixPasses(type, param, want))
+    {
+        goal_t inside;
+        k_vec2_t at;
+        double to_fix = 0.0;
+
+        if (WayOut(spot, end, start, cell, &inside, &at, &to_fix) != WAY_OUT_INSIDE)
+        {
+            return false;
+        }
     }
 
     *detour = SDL_max(0.0, there + probe.length + probe.wait * WAIT_WAY - remaining);
