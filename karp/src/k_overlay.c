@@ -974,6 +974,14 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
         return;
     }
 
+    // Demo mode, trapped for good: the level tried again soon (k_demo.c).
+    if (K_Demo_Trapped())
+    {
+        Want(goal, "TRAPPED FOR GOOD", ENTER_NOW_MS, SHOW_GOAL_MS, true);
+        Want(sub, "RELOADING SOON", ENTER_NOW_MS, SHOW_MS, true);
+        return;
+    }
+
     // A fight while there is something to fight: combat's battle goes on
     // a second past the last kill, to be sure (E1M1: the imp dead at 19.8 s,
     // the fight over at 20.8 s). On through a moment with nothing in sight

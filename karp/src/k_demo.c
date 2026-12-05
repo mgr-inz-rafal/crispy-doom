@@ -8,8 +8,13 @@
 //	- a death, DEATH_WAIT after, loads that save again with a new random
 //	  salt (k_salt.h), the run then parting from the one before - never the
 //	  same death twice; so does a level still going after LEVEL_MOST (the
-//	  bot stuck: never a frozen screen). With no save of this level (lost,
-//	  or the bot died at once), the level starts again from scratch. Tried
+//	  bot stuck: never a frozen screen), and the bot trapped for good - no
+//	  way to the exit, nothing else to do, for TRAPPED_MOST (the user,
+//	  MUJDOOM MAP02: shut in below a lift whose one switch there works once)
+//	  - "TRAPPED FOR GOOD" on the overlay for the last TRAPPED_WARN of it
+//	  (K_Demo_Trapped; the user: shown 10 to 15 s before). With no save of
+//	  this level (lost, or the bot died at once), it starts again from
+//	  scratch. Tried
 //	  for ever, never skipped (the user: a level no salt clears is one Karp
 //	  must learn to play);
 //	- an intermission is gone through with fire, as a player would (the
@@ -42,6 +47,7 @@
 #include "p_local.h"
 #include "p_saveg.h"
 
+#include "k_brain.h"
 #include "k_demo.h"
 #include "k_log.h"
 #include "k_salt.h"
@@ -49,6 +55,8 @@
 #define DEMO_SLOT 7
 #define DEATH_WAIT (3 * TICRATE)
 #define LEVEL_MOST (15 * 60 * TICRATE)
+#define TRAPPED_MOST (2 * 60 * TICRATE)
+#define TRAPPED_WARN (15 * TICRATE)
 #define INTERMISSION_PRESS TICRATE
 #define INTERMISSION_WAIT (5 * TICRATE)
 #define INTERMISSION_MOST (30 * TICRATE)
@@ -77,6 +85,7 @@ static int state = -1;
 static int state_tics;
 static int dead_tics;
 static int title_tics;
+static boolean trapped_warned;  // this level, the warning logged (TRAPPED_WARN)
 
 // The tries at this level (1 for the first), which.
 static int tries;
@@ -129,6 +138,12 @@ int K_Demo_Enabled(void)
     return enabled;
 }
 
+int K_Demo_Trapped(void)
+{
+    return enabled && !netgame && gamestate == GS_LEVEL
+        && K_Brain_IdleTics() >= TRAPPED_MOST - TRAPPED_WARN;
+}
+
 // Resumed (-karpdemoload, the user: an episode run taken up again at the
 // level it was left at): from the save of the last level begun. Loaded
 // like any other, it is then the start of that level (K_Demo_GameLoaded).
@@ -157,6 +172,7 @@ void K_Demo_LevelLoaded(void)
 
     saved = false;
     dead_tics = 0;
+    trapped_warned = false;
     K_Log_Roll(LOG_MOST);
 
     if (gameepisode != tries_episode || gamemap != tries_map)
@@ -294,6 +310,23 @@ static void TickLevel(void)
         if (!paused && !menuactive && ++dead_tics >= DEATH_WAIT)
         {
             Retry("died");
+        }
+    }
+    else if (K_Brain_IdleTics() >= TRAPPED_MOST)
+    {
+        char why[64];
+
+        M_snprintf(why, sizeof(why), "trapped for good - no way on for %d minutes",
+                   TRAPPED_MOST / (60 * TICRATE));
+        Retry(why);
+    }
+    else if (K_Brain_IdleTics() >= TRAPPED_MOST - TRAPPED_WARN)
+    {
+        if (!trapped_warned)
+        {
+            K_Log(K_LOG_SYS, K_LOG_INFO, "demo: no way on for %d s - trapped for good, the level "
+                  "again in %d s", (TRAPPED_MOST - TRAPPED_WARN) / TICRATE, TRAPPED_WARN / TICRATE);
+            trapped_warned = true;
         }
     }
     else if (leveltime >= LEVEL_MOST)

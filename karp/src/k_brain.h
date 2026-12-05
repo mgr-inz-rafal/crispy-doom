@@ -155,6 +155,11 @@ typedef struct
 
 void K_Brain_Activity(k_activity_t *activity);
 
+// How long GO TO EXIT has stood with no way and nothing else to do, in
+// tics - every goal failed or waiting (k_demo.c: trapped for good); 0 while
+// anything has a way.
+int K_Brain_IdleTics(void);
+
 // The goal stack, for the console: index 0 is the top, the one worked on.
 int K_Brain_GoalCount(void);
 void K_Brain_GoalText(int index, char *buf, int buf_len);

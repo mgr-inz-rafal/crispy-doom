@@ -26,6 +26,10 @@ int K_Demo_ResumeSlot(void);
 
 int K_Demo_Enabled(void);
 
+// Whether the bot is trapped for good and the level is about to be tried
+// again (k_demo.c: TRAPPED_WARN): for the overlay to say so.
+int K_Demo_Trapped(void);
+
 // End of P_SetupLevel, after Karp has built its copy of the level.
 void K_Demo_LevelLoaded(void);
 

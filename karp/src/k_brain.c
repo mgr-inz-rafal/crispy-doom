@@ -835,6 +835,7 @@ static int depth;           // goals[depth - 1] is worked on
 static failed_t failed[MAX_FAILED];
 static int num_failed;
 static boolean idling;      // GO TO EXIT waits with no way, nothing to do
+static int idle_since;      // since when (K_Brain_IdleTics)
 static boolean exit_wanted; // GO TO EXIT goes on an empty list
 static k_exitchoice_t exit_choice;  // -karpexit
 static boolean explorer;            // -karpattitude explorer
@@ -3617,6 +3618,12 @@ static void PlanGoal(goal_t *goal)
         goal->waiting = K_WAITING_WAY;
         goal->retry_tic = leveltime + IDLE_TICS;
         goal->waited = 0;
+
+        if (!idling)
+        {
+            idle_since = leveltime;
+        }
+
         idling = true;
         K_Nav_Clear();
     }
@@ -8290,6 +8297,11 @@ void K_Brain_Activity(k_activity_t *activity)
 int K_Brain_GoalCount(void)
 {
     return depth;
+}
+
+int K_Brain_IdleTics(void)
+{
+    return idling ? leveltime - idle_since : 0;
 }
 
 void K_Brain_GoalText(int index, char *buf, int buf_len)
