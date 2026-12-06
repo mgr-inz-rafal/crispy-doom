@@ -596,6 +596,9 @@ static double steer_heading;
 // A fight holds the route (K_Nav_Pause).
 static boolean paused;
 
+// Walking the route no faster than this, 0 for no cap (K_Nav_Creep).
+static double creep_speed;
+
 // Positions over the last STUCK_TICS tics.
 static k_vec2_t history[STUCK_TICS];
 static int history_count;
@@ -1997,6 +2000,13 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
     if (target == last)
     {
         speed = SDL_min(speed, distance);
+    }
+
+    // Walking warily (K_Nav_Creep): not under or into a crusher, timed at
+    // full speed.
+    if (creep_speed > 0.0 && !crusher)
+    {
+        speed = SDL_min(speed, creep_speed);
     }
 
     // Past a careful drop that must be left slowly, still up on the ledge:
@@ -4818,6 +4828,7 @@ void K_Nav_Reset(void)
     corner_tic = -CORNER_AGAIN;
     corner_tries = 0;
     paused = false;
+    creep_speed = 0.0;
     memset(&status, 0, sizeof(status));
     status.state = K_NAV_IDLE;
     jump_phase = JUMP_NONE;
@@ -5206,6 +5217,11 @@ void K_Nav_Pause(int pause)
         last_floor = pose.floor;
         Replan(at, "back on the way after the fight");
     }
+}
+
+void K_Nav_Creep(double speed)
+{
+    creep_speed = SDL_max(speed, 0.0);
 }
 
 const k_navstatus_t *K_Nav_GetStatus(void)

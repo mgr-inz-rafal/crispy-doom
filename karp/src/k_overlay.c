@@ -921,7 +921,8 @@ static void Want(want_t *want, const char *text, int enter, int stay, boolean ur
 // for it now (an item run for out of a fight, a fight or the chainsaw, a
 // hold, a switch or barrels worked, a lift or crusher waited at or the goal
 // standing (WaitLine), getting
-// unstuck, an item fetched, a telefrag, a secret looked for) the first -
+// unstuck, an item fetched, a telefrag, a secret looked for, the route walked
+// warily) the first -
 // live while the one shown is any of them; "" for none. Live: once the line
 // shown is not, what it said is over, and the next shows at once. No say in
 // a menu, nor for the goal's with nothing on the bot's list: the line shown
@@ -934,8 +935,8 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
     boolean fighting, escaping, invulnerability;
     char escape[LINE_LEN] = "", fight[LINE_LEN] = "", hold[LINE_LEN] = "", fix[LINE_LEN] = "";
     char wait[LINE_LEN] = "", stuck[LINE_LEN] = "", item[LINE_LEN] = "";
-    char telefrag[LINE_LEN] = "", secret[LINE_LEN] = "";
-    char *candidates[] = { escape, fight, hold, fix, wait, stuck, item, telefrag, secret };
+    char telefrag[LINE_LEN] = "", secret[LINE_LEN] = "", wary[LINE_LEN] = "";
+    char *candidates[] = { escape, fight, hold, fix, wait, stuck, item, telefrag, secret, wary };
     int i, shown_rank = -1, first = -1;
 
     Want(goal, "", ENTER_NOW_MS, SHOW_GOAL_MS, true);
@@ -1061,6 +1062,12 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
         M_StringCopy(hold, "LURING THE MONSTERS OUT", sizeof(hold));
     }
 
+    if (combat->wary)
+    {
+        M_StringCopy(wary, combat->wary_waiting ? "WAITING FOR THEM TO COME"
+                                                : "ADVANCING CAREFULLY", sizeof(wary));
+    }
+
     if (activity.sub == K_ACT_TRIGGER)
     {
         TriggerLine(activity.sub_detail, activity.sub_flag, fix, sizeof(fix));
@@ -1141,6 +1148,10 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
     else if (secret[0] != '\0')
     {
         Want(sub, secret, ENTER_MS, SHOW_MS, false);
+    }
+    else if (wary[0] != '\0')
+    {
+        Want(sub, wary, ENTER_MS, SHOW_MS, false);
     }
     else
     {

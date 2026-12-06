@@ -7718,6 +7718,7 @@ void K_Brain_Tick(void)
     }
 
     UpdatePassing();
+    K_Combat_Hurry(pass_portal >= 0);
     UpdateEscape();
     UpdateTrap();
     UpdateFloorsAhead();

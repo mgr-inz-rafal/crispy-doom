@@ -188,6 +188,11 @@ int K_Nav_Unsticking(void);
 // is: a fight can take it well off the route.
 void K_Nav_Pause(int pause);
 
+// Walking the route no faster than `speed` (map units per tic), 0 for no
+// cap: k_combat.c's wary walk. Jumps, crushers and getting unstuck go on at
+// their own speed.
+void K_Nav_Creep(double speed);
+
 // The command while paused: the velocity combat wants (map units per tic),
 // sliding along walls and round solid things, facing aim if not NULL.
 void K_Nav_BuildMoveCommand(int tic, double vx, double vy, const double *aim,

@@ -1269,7 +1269,7 @@ extern void A_CyberAttack();
 // over (sampled every LEDGE_STEP, out to LEDGE_LOOK), and awake monsters
 // that shoot, LEDGE_RISK of them or more (their fights' cost), see it: the
 // route waits where the player is, and those in sight are fought from there
-// as any (HeldAt). Over once fewer have seen it for LEDGE_CLEAR (not held
+// as any (HeldAt), as far off as they count (TARGET_REACH). Over once fewer have seen it for LEDGE_CLEAR (not held
 // short of again for LEDGE_AGAIN); after LEDGE_MOST, or LEDGE_HURT lost
 // meanwhile (holding does not answer what cannot be seen from here), the
 // ledge is gone onto, and not held short of again for HOLD_SKIP within
@@ -1290,6 +1290,35 @@ extern void A_CyberAttack();
 #define LEDGE_SAMPLES 16
 #define LEDGE_CLEAR TICRATE
 #define LEDGE_AGAIN (3 * TICRATE)
+
+// Walking warily (the user, MUJDOOM MAP02: "creep in, fight, creep in,
+// fight" - a fight in the hall won, the bot ran on for switch 358 into the
+// barons' room, its barons and hell knights awake for 20 s just out of
+// sight beyond the line that keeps them in, and died there; "it tends to
+// run into the smaller section of the room and fight barons while there are
+// more previously awaken monsters"). Out of a fight, with awake monsters
+// above the weak tier (WEAK_HEALTH) within WARY_REACH that stand where the
+// route goes on (OnWay) - in sight or not, WARY_RISK of them or more (their
+// fights' cost), not those run past, fighting one another, left alone as
+// hopeless, nor a boss (never crept toward) - the route is walked no faster
+// than WARY_SPEED, a walk (K_Nav_Creep): they come into sight one by one,
+// as far off as can be, and are fought there. Not for the weak, nor at a
+// creep's pace (the user's choice after the regression: walked so for
+// imps, spectres and zombies too, at CREEP_SPEED, E4M1 took 23% longer,
+// E1M5 25-30%, for no fewer deaths). Just after a fight the player stands
+// WARY_WAIT first, facing the way on, the route waiting: those that chase
+// come meanwhile. Neither walking slowly nor standing while one in sight
+// that shoots, not fought, sees the player (ShotAt): the way is walked as
+// usual out of its fire. Not on a run
+// for an item (escape: its worth against its guards decides), nor passing a
+// mover that goes back (K_Combat_Hurry), nor bold; a hold, a duck or a dodge
+// goes first. After WARY_MOST of it with no kill, the route is walked as
+// usual for HOLD_SKIP: those may never come, nor be seen.
+#define WARY_RISK 15.0
+#define WARY_REACH 768.0
+#define WARY_SPEED 8.0
+#define WARY_WAIT (3 * TICRATE)
+#define WARY_MOST (30 * TICRATE)
 
 // Ducking (the user: some threats are answered by getting
 // out of sight, not by dodging): an arch-vile winding up its flame (it
@@ -1384,11 +1413,16 @@ extern void A_CyberAttack();
 // Exposure (C4): in battle, each way the player could step scores less by
 // what the awake monsters but the target that would see it there cost
 // (EXPOSE_WEIGHT a point; the MAX_EXPOSERS costliest in sight within
-// EXPOSE_REACH, not those that only bite): it fights from where the fewest
-// can shoot it - a door frame, a corner, the target alone in sight.
+// EXPOSE_REACH, or out of sight within LURK_REACH and not fighting another,
+// not those that only bite): it fights from where the fewest can shoot it -
+// a door frame, a corner, the target alone in sight. Those out of sight see
+// the spot all the same (the user, MUJDOOM MAP02: backing off from spectres
+// and cacodemons, the bot stepped into the sight of the barons round the
+// corner, awake for 20 s; hiding from a cacodemon, it hid beside them).
 #define EXPOSE_WEIGHT 0.05
 #define EXPOSE_REACH 1024.0
 #define MAX_EXPOSERS 6
+#define LURK_REACH 512.0
 
 // Out of a fight, hurt in the last BLOW_HOLD tics by a monster within
 // BLOW_REACH that the shots cannot find, the player holds the route - even
@@ -1433,9 +1467,10 @@ extern void A_CyberAttack();
 #define TARGET_JUMP 64.0
 
 // The monsters guarding a spot: those within DANGER_REACH that can see the
-// player standing there, in full within DANGER_FULL, less and less beyond;
-// asleep and facing away, a share of ASLEEP_AWAY (it may sleep through the
-// visit: P_LookForPlayers looks only ahead).
+// player standing there - or awake within LURK_REACH, that could walk there
+// (WayClear) - in full within DANGER_FULL, less and less beyond; asleep and
+// facing away, a share of ASLEEP_AWAY (it may sleep through the visit:
+// P_LookForPlayers looks only ahead).
 #define DANGER_REACH 1024.0
 #define DANGER_FULL 512.0
 #define ASLEEP_AWAY 0.5
@@ -1848,6 +1883,20 @@ static int hold_skip_until;
 static int hold_shut_area = -1;
 static int hold_shut_since;
 static int hold_shut_until;
+
+// Walking warily (WARY_*): on, standing after a fight, when the last fight
+// was over, the tics of it since the last kill and the kill count then, and
+// until when it is not taken up again; passing a mover (K_Combat_Hurry).
+static boolean wary;
+static boolean wary_waiting;
+static int wary_since;
+static int wary_count;                  // this tic's: how many near the way on,
+static double wary_risk;                // and what they would cost
+static int battle_over = -WARY_WAIT;
+static int wary_tics;
+static int wary_kills;
+static int wary_skip_until;
+static boolean hurry;
 
 // Ducking (DUCK_REPLAN): the way there (the spot last) and the point gone
 // for, out of whose sight (a monster or a missile; compared, never
@@ -6458,8 +6507,8 @@ static void LogDrop(int way, double stay, double drop)
 }
 
 // This tic's exposers (EXPOSE_WEIGHT): the MAX_EXPOSERS costliest awake
-// monsters in sight within EXPOSE_REACH, but the target and those that only
-// bite.
+// monsters in sight within EXPOSE_REACH, or out of sight within LURK_REACH
+// and not fighting another, but the target and those that only bite.
 static void UpdateExposers(void)
 {
     int i, k;
@@ -6471,8 +6520,9 @@ static void UpdateExposers(void)
         const k_monster_t *monster = &monsters[i];
         double cost = Kind(monster->type)->cost;
 
-        if (i == status.target || !monster->awake || !monster->visible || cost <= 0.0
-         || monster->distance > EXPOSE_REACH || BitesOnly(monster->type)
+        if (i == status.target || !monster->awake || cost <= 0.0
+         || monster->distance > (monster->visible ? EXPOSE_REACH : LURK_REACH)
+         || (!monster->visible && monster->infighting) || BitesOnly(monster->type)
          || (num_exposers == MAX_EXPOSERS
              && cost <= Kind(monsters[exposers[num_exposers - 1]].type)->cost))
         {
@@ -7086,8 +7136,13 @@ static boolean WorthFighting(void)
     }
 
     target = &monsters[status.target];
+
+    // Held short of a ledge (LEDGE_*), as far as those that see it count
+    // (the user, MUJDOOM MAP02: held 6 s for a baron 700 off across the
+    // nukage, not a shot fired - beyond BATTLE_REACH no fight began).
     return (!target->awake
-            || target->distance <= (bold || FoughtFar(target->type) ? TARGET_REACH : BATTLE_REACH))
+            || target->distance <= (bold || FoughtFar(target->type) || ledge_holding
+                                    ? TARGET_REACH : BATTLE_REACH))
         && FoughtAsAny(status.target);
 }
 
@@ -7143,8 +7198,17 @@ static void EndBattle(const player_t *player, const char *why)
               (double) (leveltime - battle_since) / TICRATE, player->killcount - battle_kills);
     }
 
-    // Holding or ducking, the route waits on.
-    if (!holding && !ducking)
+    // Holding or ducking, the route waits on; walking warily, it waits a
+    // while (WARY_WAIT) - not after a fight broken off, nor on a floor that
+    // hurts, nor in the middle of working a door or a lift.
+    if (why == NULL)
+    {
+        battle_over = leveltime;
+        wary_waiting = wary && !K_Nav_Waiting()
+                    && K_Map_FloorDamage((int) (player->mo->subsector->sector - sectors)) <= 0.0;
+    }
+
+    if (!holding && !ducking && !wary_waiting)
     {
         K_Nav_Pause(0);
     }
@@ -7390,6 +7454,55 @@ static boolean RetreatClear(k_vec2_t at, const int *near, int num_near)
     return true;
 }
 
+// Whether a spot to hide or fight from keeps clear of every live monster
+// that fights, awake or not, whether it can come at the player or not: no
+// nearer to any than RETREAT_CLEAR, or than the player is (the user's
+// MUJDOOM MAP02, the hall of alcoves: hiding from spectres and cacodemons,
+// the bot ran into an alcove with a cacodemon 70 off the spot, and died in
+// the dead end, in 2 runs of 4).
+static boolean ClearOfAll(k_vec2_t at)
+{
+    int i;
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+
+        if (Kind(monster->type)->cost > 0.0
+         && Distance(at, monster->at) < SDL_min(monster->distance, RETREAT_CLEAR))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Whether no live monster that fights, awake or asleep, within HIDE_NEAR of
+// a spot to hide at sees the player there: one asleep wakes at the first
+// shot, and the hide is a dead end with it (MUJDOOM MAP02 again: the
+// alcoves' cacodemons, 128 off the spot at their far ends, in 3 runs of 6).
+#define HIDE_NEAR 256.0
+
+static boolean UnseenNear(k_vec2_t at, double floor)
+{
+    int i;
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+
+        if (Kind(monster->type)->cost > 0.0 && Distance(at, monster->at) < HIDE_NEAR
+         && K_Sight_Check(monster->at.x, monster->at.y, monster->z + monster->height * 0.75,
+                          at.x, at.y, floor, floor + PLAYER_HEIGHT))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // Where a way crosses a portal: its middle, clear of the monsters near
 // (RetreatClear); or else, of RETREAT_SAMPLES points along it kept
 // RETREAT_INSET off its ends, the clear one nearest the middle - the way
@@ -7452,7 +7565,8 @@ static boolean HiddenAt(int away, boolean from_pack, k_vec2_t at, double floor)
 // of the sight of the whole pack with `from_pack` - the nearest cell's
 // middle, walked to through open crossings (each at its point clear of the
 // monsters that can come, CrossAt), none on a floor that hurts unless the
-// player stands on one; the way there, the spot last.
+// player stands on one, nor by any monster (ClearOfAll), a hide's in sight
+// of none near (UnseenNear); the way there, the spot last.
 static boolean FindRetreat(const player_t *player, int away, boolean hide, boolean from_pack,
                            k_vec2_t *points, int *num_points)
 {
@@ -7525,8 +7639,9 @@ static boolean FindRetreat(const player_t *player, int away, boolean hide, boole
             double floor = K_Map_CellFloor(cell);
 
             if (Steppable(c->centroid, floor, hurts, EDGE_MARGIN)
-             && RetreatClear(c->centroid, near, num_near)
+             && RetreatClear(c->centroid, near, num_near) && ClearOfAll(c->centroid)
              && (hide ? HiddenAt(away, from_pack, c->centroid, floor)
+                        && UnseenNear(c->centroid, floor)
                       : K_Graph_Clearance(c->centroid, RETREAT_OPEN) >= RETREAT_OPEN))
             {
                 double score = length + DUCK_SEEN * Exposure(c->centroid, floor);
@@ -7897,7 +8012,7 @@ static void StopDodge(void)
         dodging_missile = false;
         move.x = move.y = 0.0;
 
-        if (!holding && !ducking)
+        if (!holding && !ducking && !wary_waiting)
         {
             K_Nav_Pause(0);
         }
@@ -7921,7 +8036,8 @@ static void DodgeMissiles(const player_t *player)
     const k_path_t *path = K_Nav_GetPath();
     k_vec2_t me = { ToMap(player->mo->x), ToMap(player->mo->y) };
     boolean walking = nav->state == K_NAV_DRIVING && !K_Nav_Waiting() && K_Nav_CanPause()
-                   && path != NULL && nav->target < path->num_points && !holding && !ducking;
+                   && path != NULL && nav->target < path->num_points && !holding && !ducking
+                   && !wary_waiting;
     boolean standing = !walking && (K_Nav_CanPause()
                                     || (K_Nav_Waiting() && nav->action != K_ACTION_RIDE));
     k_vec2_t velocity = { 0.0, 0.0 };
@@ -8843,7 +8959,7 @@ static void StopLedgeHold(const char *why, int skip_tics)
         ledge_skip_until = leveltime + skip_tics;
     }
 
-    if (!battle && !dodging && !ducking && !holding)
+    if (!battle && !dodging && !ducking && !holding && !wary_waiting)
     {
         move.x = move.y = 0.0;
         K_Nav_Pause(0);
@@ -8945,6 +9061,216 @@ static void UpdateLedgeHold(const player_t *player)
     K_Log(K_LOG_COMBAT, K_LOG_INFO, "holding short of the narrow way at (%.0f,%.0f)%s - monsters "
           "that shoot see it (danger %.0f): fighting them from here first", ledge_at.x,
           ledge_at.y, again ? " again" : "", risk);
+}
+
+// Whether an awake monster that shoots, in sight within TARGET_REACH and
+// not fighting another, sees the player out of a fight: walking warily, no
+// creeping nor standing in its fire (the user, MUJDOOM MAP02: creeping along
+// the ledges over the nukage, the baron across the pit shooting, its back
+// to it, hit; then facing it, creeping on, not a shot fired).
+static boolean ShotAt(void)
+{
+    int i;
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+
+        if (monster->awake && monster->visible && !monster->infighting
+         && monster->distance <= TARGET_REACH && Kind(monster->type)->cost > 0.0
+         && !BitesOnly(monster->type))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The awake monsters near where the route goes on (WARY_*): what their
+// fights would cost; *count gets how many, *nearest the nearest (by its
+// place in this tic's list, -1 if none).
+static double WaryRisk(int *count, int *nearest)
+{
+    double risk = 0.0;
+    int i;
+
+    *count = 0;
+    *nearest = -1;
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+        double cost = Kind(monster->type)->cost;
+
+        if (!monster->awake || monster->infighting || cost <= 0.0
+         || SpawnHealth(monster->type) <= WEAK_HEALTH || monster->distance > WARY_REACH
+         || !OnWay(i) || LeftAlone(i) || Spared(i)
+         || monster->type == MT_CYBORG || monster->type == MT_SPIDER)
+        {
+            continue;
+        }
+
+        risk += cost;
+        ++*count;
+
+        if (*nearest < 0 || monster->distance < monsters[*nearest].distance)
+        {
+            *nearest = i;
+        }
+    }
+
+    return risk;
+}
+
+// Where the player looks standing after a fight, walking warily: the
+// route's first point CREEP_LOOK off or more on from the one it heads for,
+// else its last.
+static k_vec2_t WaryLook(void)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    int i;
+
+    if (path == NULL || path->num_points <= 0)
+    {
+        return standing_at;
+    }
+
+    for (i = SDL_max(nav->target, 0); i < path->num_points; ++i)
+    {
+        if (Distance(standing_at, path->points[i]) >= CREEP_LOOK)
+        {
+            return path->points[i];
+        }
+    }
+
+    return path->points[path->num_points - 1];
+}
+
+static void StopWary(const char *why)
+{
+    if (!wary)
+    {
+        return;
+    }
+
+    wary = false;
+    K_Nav_Creep(0.0);
+    K_Log(K_LOG_COMBAT, K_LOG_INFO, "walking as usual after %.1f s warily - %s",
+          (double) (leveltime - wary_since) / TICRATE, why);
+
+    if (wary_waiting)
+    {
+        wary_waiting = false;
+
+        if (!battle && !dodging && !ducking && !holding && !ledge_holding)
+        {
+            move.x = move.y = 0.0;
+            K_Nav_Pause(0);
+        }
+    }
+}
+
+// Walking warily (WARY_*): begun, kept or over; standing after a fight, and
+// the route walked no faster than creeping.
+static void UpdateWary(const player_t *player)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    boolean can = !escape && !hurry && !bold && !holding && !ledge_holding
+               && leveltime >= wary_skip_until;
+    // Between goals, with no route for a moment, as it was.
+    boolean routed = nav->state == K_NAV_DRIVING && K_Nav_GetPath() != NULL;
+    boolean shot_at = !battle && ShotAt();
+    int nearest = -1;
+
+    if (can && routed)
+    {
+        wary_risk = WaryRisk(&wary_count, &nearest);
+    }
+    else if (!can)
+    {
+        wary_risk = 0.0;
+        wary_count = 0;
+    }
+
+    if (player->killcount != wary_kills)
+    {
+        wary_kills = player->killcount;
+        wary_tics = 0;
+    }
+
+    if (wary && !can)
+    {
+        StopWary(escape ? escape_why : hurry ? "passing a mover before it goes back"
+                 : bold ? "invulnerable" : "holding short of the way on");
+    }
+    else if (wary && routed && wary_risk < WARY_RISK)
+    {
+        StopWary("no awake monsters near the way on now");
+    }
+    else if (wary && routed && wary_tics >= WARY_MOST)
+    {
+        wary_skip_until = leveltime + HOLD_SKIP;
+        StopWary("nothing killed for a while - those near may never come, nor be seen");
+    }
+    else if (!wary && can && routed && !battle && wary_risk >= WARY_RISK)
+    {
+        const k_monster_t *monster = &monsters[nearest];
+
+        wary = true;
+        wary_since = leveltime;
+        wary_tics = 0;
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, "walking warily - %d awake near the way on (danger %.0f), "
+              "the nearest the %s, %.0f off%s", wary_count, wary_risk, monster->name,
+              monster->distance, monster->visible ? ", in sight" : ", out of sight");
+
+        // A fight just over: standing first, as EndBattle would have had it
+        // stand.
+        if (leveltime - battle_over < WARY_WAIT && !dodging && !ducking && !shot_at
+         && K_Nav_CanPause() && !K_Nav_Waiting() && !FloorHurts(standing_at))
+        {
+            wary_waiting = true;
+            move.x = move.y = 0.0;
+            K_Nav_Pause(1);
+        }
+    }
+
+    if (wary_waiting && !battle && !shot_at && leveltime == battle_over)
+    {
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, "standing %d s first, facing the way on - those awake "
+              "near it may come", WARY_WAIT / TICRATE);
+    }
+
+    // Standing after a fight a while (EndBattle), not in one, nor in the
+    // fire of one not fought.
+    if (battle || !wary)
+    {
+        wary_waiting = false;
+    }
+    else if (wary_waiting && (leveltime - battle_over >= WARY_WAIT || shot_at))
+    {
+        wary_waiting = false;
+
+        if (!dodging && !ducking)
+        {
+            move.x = move.y = 0.0;
+            K_Nav_Pause(0);
+        }
+    }
+    else if (wary_waiting && !dodging && !ducking)
+    {
+        move.x = move.y = 0.0;
+    }
+
+    if (wary && !battle)
+    {
+        ++wary_tics;
+    }
+
+    K_Nav_Creep(wary && !shot_at ? WARY_SPEED : 0.0);
+    status.wary = wary && (wary_waiting || !shot_at);
+    status.wary_waiting = wary_waiting;
 }
 
 // What a duck is out of the sight of (DUCK_REPLAN): a monster winding up
@@ -9400,7 +9726,7 @@ static void StopDuck(const char *why)
     K_Log(K_LOG_COMBAT, K_LOG_INFO, "out of the %s's sight for %.1f s - %s", duck_what,
           (double) (leveltime - duck_since) / TICRATE, why);
 
-    if (!battle && !dodging && !holding)
+    if (!battle && !dodging && !holding && !wary_waiting)
     {
         move.x = move.y = 0.0;
         K_Nav_Pause(0);
@@ -9552,7 +9878,8 @@ static boolean PeekSees(const k_monster_t *monster, k_vec2_t at, double floor)
 // (COVER_REACH): along each ray the first spot out of its sight, and the
 // last before it, within COVER_GAP, that the gun sees it from - the
 // player's own spot too; the nearest, spots other monsters see counting
-// further off. The cover beside it gets `hide`.
+// further off, neither it nor the cover by a monster (ClearOfAll). The
+// cover beside it gets `hide`.
 static boolean FindPeek(const player_t *player, int index, k_vec2_t *spot, k_vec2_t *hide)
 {
     const k_monster_t *target = &monsters[index];
@@ -9596,7 +9923,7 @@ static boolean FindPeek(const player_t *player, int index, k_vec2_t *spot, k_vec
                                       me.y + uy * COVER_STEP * seen };
                     double score = COVER_STEP * seen + DUCK_SEEN * Exposure(peek, seen_floor);
 
-                    if (score < best)
+                    if (score < best && ClearOfAll(peek) && ClearOfAll(at))
                     {
                         best = score;
                         *spot = peek;
@@ -9902,6 +10229,15 @@ void K_Combat_Reset(void)
     hold_skip_until = 0;
     hold_shut_area = -1;
     status.hold_area = -1;
+    wary = false;
+    wary_waiting = false;
+    battle_over = -WARY_WAIT;
+    wary_tics = 0;
+    wary_kills = 0;
+    wary_skip_until = 0;
+    wary_count = 0;
+    wary_risk = 0.0;
+    hurry = false;
     ducking = false;
     bfg_duck_soon = false;
     bfg_stay_from = NULL;
@@ -9954,6 +10290,11 @@ void K_Combat_Tick(int driving)
         status.holding = false;
         status.hold_area = -1;
         status.creeping = false;
+        wary = false;
+        wary_waiting = false;
+        status.wary = false;
+        status.wary_waiting = false;
+        K_Nav_Creep(0.0);
         ducking = false;
         status.ducking = false;
         retreating = false;
@@ -10013,6 +10354,7 @@ void K_Combat_Tick(int driving)
         UpdateHold(player);
         UpdateLedgeHold(player);
         UpdateDuck(player);
+        UpdateWary(player);
     }
     else
     {
@@ -10066,6 +10408,12 @@ void K_Combat_Tick(int driving)
         M_snprintf(status.text, sizeof(status.text), "holding short of area %d, %d monsters "
                    "inside - %s", hold_area, K_Area_Get()->areas[hold_area].monsters,
                    status.creeping ? "creeping in" : "letting them come");
+    }
+    else if (wary)
+    {
+        M_snprintf(status.text, sizeof(status.text), "%s - %d awake near the way on, danger %.0f",
+                   wary_waiting ? "standing after the fight" : "walking warily", wary_count,
+                   wary_risk);
     }
     else if (status.visible > 0)
     {
@@ -10131,12 +10479,13 @@ int K_Combat_Aim(int tic, double *angle)
     k_vec2_t at;
     boolean held = HeldAim(tic, &at);
 
-    // Holding with nothing to shoot: watching the way in, and past it. In a
-    // standoff: facing the monster kept off.
-    if (!held && status.target < 0 && barrel_target < 0 && (holding || (battle && avoid >= 0))
-     && K_Nav_Predict(tic, &pose))
+    // Holding with nothing to shoot: watching the way in, and past it; so
+    // standing after a fight, walking warily. In a standoff: facing the
+    // monster kept off.
+    if (!held && status.target < 0 && barrel_target < 0
+     && (holding || (battle && avoid >= 0) || wary_waiting) && K_Nav_Predict(tic, &pose))
     {
-        at = battle && avoid >= 0 ? monsters[avoid].at : CreepLook();
+        at = battle && avoid >= 0 ? monsters[avoid].at : holding ? CreepLook() : WaryLook();
         *angle = atan2(at.y - pose.y, at.x - pose.x);
         return 1;
     }
@@ -10691,10 +11040,16 @@ double K_Combat_Danger(double x, double y, double floor, double *boss, double *f
         boolean left = LeftAlone(i);
         double share, in_hand;
 
+        // Out of sight of the spot, awake and near, one that could walk
+        // there comes all the same (the user, MUJDOOM MAP02: the megasphere
+        // among two barons and two hell knights, awake beside it behind the
+        // pillars, was "guarded: 10").
         if (cost <= 0.0 || distance > DANGER_REACH
          || (!(left && monster->awake && distance <= HOPELESS_NEAR)
              && !K_Sight_Check(monster->at.x, monster->at.y, monster->z + monster->height * 0.75,
-                               x, y, floor, floor + PLAYER_HEIGHT)))
+                               x, y, floor, floor + PLAYER_HEIGHT)
+             && !(monster->awake && !monster->infighting && distance <= LURK_REACH
+                  && WayClear(monster, monster_mobjs[i], at, false))))
         {
             continue;
         }
@@ -11009,6 +11364,11 @@ void K_Combat_Telefrag(int on, double x, double y)
     telefrag_area = on ? K_Area_Of(K_Map_CellAt(x, y)) : -1;
 }
 
+void K_Combat_Hurry(int on)
+{
+    hurry = on != 0;
+}
+
 void K_Combat_Escape(const char *why)
 {
     escape = why != NULL;
@@ -11052,7 +11412,7 @@ void K_Combat_LogSummary(void)
 
 int K_Combat_Move(double *vx, double *vy)
 {
-    if (!battle && !dodging && !holding && !ledge_holding && !ducking)
+    if (!battle && !dodging && !holding && !ledge_holding && !ducking && !wary_waiting)
     {
         return 0;
     }

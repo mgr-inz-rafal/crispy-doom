@@ -73,6 +73,10 @@ typedef struct
     k_vec2_t hold_spot;     // holding: where the player stands, creeping on
     k_vec2_t hold_end;      // to where the creeping ends
     int creeping;           // holding, creeping on: nothing worth fighting
+    int wary;               // walking the route warily: awake monsters near
+                            // where it goes on (k_combat.c: WARY_*)
+    int wary_waiting;       // and standing a while after a fight, for them
+                            // to come
     int ducking;            // stepping out of the sight of a blow coming (an
                             // arch-vile's flame, a stream, a homing missile)
     k_vec2_t duck_spot;     // ducking: to where
@@ -121,7 +125,8 @@ void K_Combat_LogSummary(void);
 // roughly: the live monsters within 1024 that could see the player there
 // (in full within 512, less beyond), each by K_Combat_MonsterCost; asleep
 // and facing away, half; a hopeless one awake within 384 whether it sees
-// the spot or not. Only the monsters at the spot, not those on the way to
+// the spot or not, and any awake within 512 that could walk straight there
+// (k_combat.c: LURK_REACH). Only the monsters at the spot, not those on the way to
 // it (the user: those are met and fought anyway, and move about). boss gets
 // the share of it from Cyberdemons and spider masterminds, whom no fight
 // soon ends, and from hopeless monsters, never fought. firepower, if not
@@ -229,6 +234,10 @@ void K_Combat_Telefrag(int on, double x, double y);
 // health"); NULL when not: no fight is started, one going on is broken off,
 // and the player runs, shooting on the way (fleeing).
 void K_Combat_Escape(const char *why);
+
+// Set by the brain while it passes a lift or a door that goes back by itself
+// (on; 0 when not): the route is not walked warily (k_combat.c: WARY_*).
+void K_Combat_Hurry(int on);
 
 // Set by the brain while it wants the barrel at (x, y) out of the way: shot
 // at from where the player is, once no monster is to be shot, with a weapon
