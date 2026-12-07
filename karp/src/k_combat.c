@@ -5476,7 +5476,12 @@ static boolean OtherGun(const player_t *player, boolean pistol)
 // running low rates LOW_SHARE: not brought up, and one in hand put away at
 // once unless what it has left kills the target - the switch comes anyway
 // when it runs dry, and then in the fight. Between fights, one in hand is
-// put away for the spare (SpareSwitch), while nothing is shot at.
+// put away for the spare (SpareSwitch), while nothing is shot at. So too,
+// against a monster above the weak tier, a gun whose rounds in hand would
+// not kill it (RoundDamage, from as far as the fight keeps it off): too few
+// for it (the user, MUJDOOM MAP03: a baron fought with the chaingun brought
+// up for the chaingunners beside it - 61 bullets, some 600 of its 1000
+// health - the super shotgun and 50 shells in hand; died twice).
 #define LOW_ROUNDS 8
 #define LOW_SHARE 0.1
 
@@ -5591,8 +5596,9 @@ static boolean RocketRoom(const player_t *player, const k_monster_t *target)
 // way, the fight going on without either), nor for a gun against one sawn
 // (Sawn); more for the chainsaw against what it is for, and for a group shot
 // what it does to all of them (GroupRating), whatever is kept; LOW_SHARE for
-// a gun running low (RunningLow) while a spare can fire, FRY_SHARE to bring
-// the super shotgun up for a weak one alone.
+// a gun running low (RunningLow), or with too few rounds for one above the
+// weak tier, while a spare can fire, FRY_SHARE to bring the super shotgun up
+// for a weak one alone.
 static double Preference(const player_t *player, const weapon_t *weapon,
                          const k_monster_t *monster, boolean pistol_right, boolean in_hand)
 {
@@ -5624,6 +5630,13 @@ static double Preference(const player_t *player, const weapon_t *weapon,
          || player->ammo[weaponinfo[weapon->weapon].ammo]
             * ShotDamage(player, weapon, monster->distance, monster->radius, monster)
             < monster->health))
+    {
+        rating *= LOW_SHARE;
+    }
+    else if (weapon->reach <= 0.0 && weapon->shot > 0 && SpawnHealth(monster->type) > WEAK_HEALTH
+          && player->ammo[weaponinfo[weapon->weapon].ammo] * RoundDamage(weapon, monster)
+             < monster->health
+          && SpareFor(player, weapon) != NULL)
     {
         rating *= LOW_SHARE;
     }
@@ -9087,6 +9100,20 @@ static boolean ShotAt(void)
     return false;
 }
 
+// Whether the monster (by its place in this tic's list) is one the way on
+// is walked warily for (WARY_*): awake, above the weak tier, within
+// WARY_REACH, where the route goes on (OnWay); not fighting another, left
+// alone as hopeless, spared for a telefrag, nor a boss.
+static boolean WaryOf(int i)
+{
+    const k_monster_t *monster = &monsters[i];
+
+    return monster->awake && !monster->infighting && Kind(monster->type)->cost > 0.0
+        && SpawnHealth(monster->type) > WEAK_HEALTH && monster->distance <= WARY_REACH
+        && OnWay(i) && !LeftAlone(i) && !Spared(i)
+        && monster->type != MT_CYBORG && monster->type != MT_SPIDER;
+}
+
 // The awake monsters near where the route goes on (WARY_*): what their
 // fights would cost; *count gets how many, *nearest the nearest (by its
 // place in this tic's list, -1 if none).
@@ -9103,10 +9130,7 @@ static double WaryRisk(int *count, int *nearest)
         const k_monster_t *monster = &monsters[i];
         double cost = Kind(monster->type)->cost;
 
-        if (!monster->awake || monster->infighting || cost <= 0.0
-         || SpawnHealth(monster->type) <= WEAK_HEALTH || monster->distance > WARY_REACH
-         || !OnWay(i) || LeftAlone(i) || Spared(i)
-         || monster->type == MT_CYBORG || monster->type == MT_SPIDER)
+        if (!WaryOf(i))
         {
             continue;
         }
@@ -11285,6 +11309,47 @@ int K_Combat_MonstersAhead(void)
     ahead_area = UnsafeAhead(me, HOLD_AHEAD, K_Area_Of(K_Map_CellAt(me.x, me.y)), -1, &at,
                              &point, &shut);
     return ahead_area;
+}
+
+int K_Combat_ToughOnWay(void)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    const mobj_t *player_mo = players[consoleplayer].mo;
+    int best = -1, i, k;
+
+    if (path == NULL || nav->state != K_NAV_DRIVING || player_mo == NULL)
+    {
+        return -1;
+    }
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+        double keep = SDL_max(Kind(monster->type)->keep, KEEP_AWAY);
+        k_vec2_t from = { ToMap(player_mo->x), ToMap(player_mo->y) };
+        double along = 0.0;
+
+        if (!WaryOf(i) || (best >= 0 && monster->distance >= monsters[best].distance))
+        {
+            continue;
+        }
+
+        // The route ahead, out to WARY_REACH along it, within its keep.
+        for (k = SDL_max(nav->target, 0); k < path->num_points && along <= WARY_REACH; ++k)
+        {
+            if (SegmentDistance(from, path->points[k], monster->at) < keep)
+            {
+                best = i;
+                break;
+            }
+
+            along += Distance(from, path->points[k]);
+            from = path->points[k];
+        }
+    }
+
+    return best;
 }
 
 int K_Combat_Beats(int weapon)

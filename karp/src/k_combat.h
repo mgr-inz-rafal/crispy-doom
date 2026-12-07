@@ -169,6 +169,12 @@ int K_Combat_MonstersWithin(double reach);
 // goes on; -1 if none. A run for an item waits while there is one.
 int K_Combat_MonstersAhead(void);
 
+// The nearest awake monster above the weak tier, where the route goes on
+// within 768 (the wary walk's, k_combat.c: WARY_*), that the route ahead
+// passes nearer than a fight would keep it off - by its place in the list
+// (K_Combat_Monster); -1 if none. A run for an item waits for its fight.
+int K_Combat_ToughOnWay(void);
+
 // Whether the weapon (weapontype_t), with ammo, would kill in time a monster
 // awake that the player is outgunned by - one the guns and rounds it holds
 // cannot kill (k_combat.c: hopeless), which is not fought but kept off; 0

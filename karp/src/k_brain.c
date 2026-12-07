@@ -6205,11 +6205,16 @@ static void UpdateExplore(void)
 // run past it, the boss's rockets left behind by a running player (the
 // user, E2M8: at 36 health the soulsphere's way went into the Cyberdemon's
 // area, "fought for, not run for", and the bot stood in its rockets until
-// it died). Logged once a run.
+// it died). Logged once a run. So too when it passes nearer than a fight
+// would keep it off a monster above the weak tier, awake, standing where
+// the way goes (K_Combat_ToughOnWay; the user, MUJDOOM MAP02: at health LOW
+// the bot ran for a medikit along the ledge past a baron, the chaingun
+// brought up at 511 - a run fires no rockets - and broke off four fights
+// with it at 90 units on the way; over open floor, no area held short of).
 static boolean RunWaits(const goal_t *goal, const k_item_t *item)
 {
     char name[64];
-    int area;
+    int area, tough = -1;
 
     if ((item->kind == K_ITEM_HEALTH && K_Condition_Get()->health == K_NEED_CRITICAL)
      || item->invuln)
@@ -6219,15 +6224,31 @@ static boolean RunWaits(const goal_t *goal, const k_item_t *item)
 
     area = K_Combat_MonstersAhead();
 
-    if (area >= 0 && run_waited != goal->param)
+    if (area < 0)
+    {
+        tough = K_Combat_ToughOnWay();
+    }
+
+    if ((area >= 0 || tough >= 0) && run_waited != goal->param)
     {
         GoalName(goal, name, sizeof(name));
-        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: the way goes into area %d, %d monsters inside - "
-              "fought for, not run for", name, area, K_Area_Get()->areas[area].monsters);
+
+        if (area >= 0)
+        {
+            K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: the way goes into area %d, %d monsters inside - "
+                  "fought for, not run for", name, area, K_Area_Get()->areas[area].monsters);
+        }
+        else
+        {
+            K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: the way goes past the %s, awake %.0f off - "
+                  "fought for, not run for", name, K_Combat_Monster(tough)->name,
+                  K_Combat_Monster(tough)->distance);
+        }
+
         run_waited = goal->param;
     }
 
-    return area >= 0;
+    return area >= 0 || tough >= 0;
 }
 
 // What springing a line's trap lets out (K_Specials_LineCages): the cost
