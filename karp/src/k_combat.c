@@ -386,6 +386,32 @@ extern void A_CyberAttack();
 #define RETREAT_SAMPLES 5
 #define RETREAT_INSET 32.0
 
+// Dead ends (the user, MUJDOOM MAP03: "it reverses back to the narrow alcove
+// when the monster closet opens" - switch 198 at the end of a corridor 64
+// wide and 208 long opens a closet off the hall it leaves; a baron came out,
+// and backing off from it took the bot down the corridor, where its balls
+// could not be stepped aside from, and clawed it at the end, 16 runs of 16;
+// MAP02 the same into the alcoves of a hall). A way out of a cell is a dead
+// end when, gone through, no floor further than DEAD_END_REACH walked from
+// it can be reached without coming back through that cell - through
+// crossings open now (a shut door is a wall in a fight), no jump nor
+// teleporter, no floor that hurts unless the player stands on one: a
+// corridor, an alcove, a closet, however the map's sectors and cells are cut
+// (DeadEnd, DEAD_END_CELLS searched at the most). Pressed (KEEP_PUSH), a step
+// whose way out of the player's cell within ROOM_REACH goes into one scores
+// DEAD_END_COST less: backing off goes along the hall instead - unless every
+// way does. Pressed in one already - the player's cell's side of a crossing
+// is one - every step but those out through that crossing (its mouth's way)
+// scores DEAD_END_COST less: out first, while the player is nearer that
+// crossing than what presses it (MAP03 again: the switch at the corridor's
+// end worked, the closet opened, the baron came while the bot fought the
+// chaingunners from the corridor, 3 runs of 8; with the mouth blocked, it is
+// fought from where the player is). No retreat nor hide ends in one
+// (FindRetreat): what presses follows the player in.
+#define DEAD_END_REACH 384.0
+#define DEAD_END_CELLS 192
+#define DEAD_END_COST 8.0
+
 // Open floor is floor with no wall within OPEN_REACH.
 #define OPEN_REACH 64.0
 
@@ -1660,6 +1686,8 @@ static k_vec2_t move;               // the velocity wanted
 static int moved_tic = -1;          // when ChooseMove last chose it (MOVE_KEEP)
 static boolean pressed;             // a monster presses the player (KEEP_PUSH)
 static const mobj_t *pressed_mo;    // the one last logged as pressing
+static const mobj_t *dead_logged_mo; // and as kept out of a dead end by
+static const mobj_t *out_logged_mo; // and as pressing the player out of one
 static int presser = -1;            // this tic's, by place in the list, and
 static double press;                // by how many KEEP_AWAY inside its distance
 
@@ -6671,6 +6699,198 @@ static double Room(k_vec2_t me, double ux, double uy, double floor, boolean hurt
     return (free - MOVE_LOOK) / (ROOM_REACH - MOVE_LOOK);
 }
 
+// The dead end search (DeadEnd): per cell, the search that last reached it,
+// how far along, where it was come into; the cells to look at; and this
+// tic's answers, by the cell gone into and the one come from.
+#define DEAD_MEMO 16
+
+static int *dead_seen;
+static double *dead_distance;
+static k_vec2_t *dead_entry;
+static int *dead_open;
+static int dead_capacity;
+static int dead_search;
+
+static struct
+{
+    int cell, from, tic;
+    boolean dead;
+} dead_memo[DEAD_MEMO];
+
+static int dead_memo_next;
+
+// Whether going from cell `from` into `cell`, entered at `entry`, the way
+// leads only into a dead end (DEAD_END_*): no floor DEAD_END_REACH or more
+// on reached without going back through `from`. With `hurts` false, not over
+// a floor that hurts.
+static boolean DeadEnd(int cell, int from, k_vec2_t entry, boolean hurts)
+{
+    const k_map_t *map = K_Map_Get();
+    const k_graph_t *graph = K_Graph_Get();
+    boolean dead = true;
+    int num_open = 0, count = 0, i, k;
+
+    if (cell < 0 || graph->generation != map->generation)
+    {
+        return false;
+    }
+
+    for (k = 0; k < DEAD_MEMO; ++k)
+    {
+        if (dead_memo[k].tic == leveltime && dead_memo[k].cell == cell
+         && dead_memo[k].from == from)
+        {
+            return dead_memo[k].dead;
+        }
+    }
+
+    if (dead_capacity < map->num_cells)
+    {
+        dead_capacity = map->num_cells;
+        dead_seen = realloc(dead_seen, dead_capacity * sizeof(*dead_seen));
+        dead_distance = realloc(dead_distance, dead_capacity * sizeof(*dead_distance));
+        dead_entry = realloc(dead_entry, dead_capacity * sizeof(*dead_entry));
+        dead_open = realloc(dead_open, dead_capacity * sizeof(*dead_open));
+        memset(dead_seen, 0, dead_capacity * sizeof(*dead_seen));
+    }
+
+    ++dead_search;
+    dead_seen[cell] = dead_search;
+    dead_distance[cell] = 0.0;
+    dead_entry[cell] = entry;
+    dead_open[num_open++] = cell;
+
+    if (from >= 0)
+    {
+        dead_seen[from] = dead_search;
+        dead_distance[from] = -1.0;
+    }
+
+    while (num_open > 0 && dead)
+    {
+        const k_cell_t *c;
+        k_vec2_t corner1, corner2;
+        int nearest = 0, at;
+        double far;
+
+        if (++count > DEAD_END_CELLS)
+        {
+            dead = false;
+            break;
+        }
+
+        for (i = 1; i < num_open; ++i)
+        {
+            if (dead_distance[dead_open[i]] < dead_distance[dead_open[nearest]])
+            {
+                nearest = i;
+            }
+        }
+
+        at = dead_open[nearest];
+        dead_open[nearest] = dead_open[--num_open];
+        c = &map->cells[at];
+
+        // The cell's farthest corner from where it was come into.
+        corner1.x = c->min.x;
+        corner1.y = c->max.y;
+        corner2.x = c->max.x;
+        corner2.y = c->min.y;
+        far = SDL_max(SDL_max(Distance(dead_entry[at], c->min), Distance(dead_entry[at], c->max)),
+                      SDL_max(Distance(dead_entry[at], corner1), Distance(dead_entry[at], corner2)));
+
+        if (dead_distance[at] + far >= DEAD_END_REACH)
+        {
+            dead = false;
+            break;
+        }
+
+        for (k = 0; k < graph->link_count[at]; ++k)
+        {
+            const k_link_t *link = &graph->links[graph->first_link[at] + k];
+            const k_portal_t *portal = &graph->portals[link->portal];
+            int next = link->neighbor;
+            k_vec2_t mid = { (portal->a.x + portal->b.x) * 0.5, (portal->a.y + portal->b.y) * 0.5 };
+            double distance;
+
+            if (portal->jump >= 0 || portal->teleport_from >= 0
+             || K_Graph_CanCross(link->portal, at) != K_CROSS_OPEN
+             || (!hurts
+                 && K_Map_FloorDamage(map->subsectors[map->cells[next].subsector].sector) > 0.0))
+            {
+                continue;
+            }
+
+            distance = dead_distance[at] + Distance(dead_entry[at], mid);
+
+            if (dead_seen[next] == dead_search
+             && (dead_distance[next] < 0.0 || distance >= dead_distance[next]))
+            {
+                continue;
+            }
+
+            if (dead_seen[next] != dead_search)
+            {
+                dead_open[num_open++] = next;
+            }
+
+            dead_seen[next] = dead_search;
+            dead_distance[next] = distance;
+            dead_entry[next] = mid;
+        }
+    }
+
+    dead_memo[dead_memo_next].cell = cell;
+    dead_memo[dead_memo_next].from = from;
+    dead_memo[dead_memo_next].tic = leveltime;
+    dead_memo[dead_memo_next].dead = dead;
+    dead_memo_next = (dead_memo_next + 1) % DEAD_MEMO;
+    return dead;
+}
+
+// Where the ray from me along the unit way (ux, uy) leaves cell `cell`
+// through a crossing to another (cells are convex: once): the cell beyond,
+// -1 if it leaves through a wall; *at the point, *along how far.
+static int RayExit(int cell, k_vec2_t me, double ux, double uy, k_vec2_t *at, double *along)
+{
+    const k_graph_t *graph = K_Graph_Get();
+    double best = 1e30;
+    int found = -1, k;
+
+    for (k = 0; k < graph->link_count[cell]; ++k)
+    {
+        const k_link_t *link = &graph->links[graph->first_link[cell] + k];
+        const k_portal_t *portal = &graph->portals[link->portal];
+        double ex = portal->b.x - portal->a.x, ey = portal->b.y - portal->a.y;
+        double denom = ux * ey - uy * ex;
+        double t, s;
+
+        if (portal->jump >= 0 || fabs(denom) < 1e-9)
+        {
+            continue;
+        }
+
+        // me + t u = a + s e
+        t = ((portal->a.x - me.x) * ey - (portal->a.y - me.y) * ex) / denom;
+        s = ((portal->a.x - me.x) * uy - (portal->a.y - me.y) * ux) / denom;
+
+        if (t > 0.0 && s >= 0.0 && s <= 1.0 && t < best)
+        {
+            best = t;
+            found = link->neighbor;
+        }
+    }
+
+    if (found >= 0)
+    {
+        at->x = me.x + ux * best;
+        at->y = me.y + uy * best;
+        *along = best;
+    }
+
+    return found;
+}
+
 static boolean BallClear(const player_t *player, k_vec2_t from, double facing,
                          const k_monster_t *monster, const weapon_t *weapon);
 
@@ -6703,7 +6923,8 @@ static boolean ShotsFind(const player_t *player, k_vec2_t at, double gun,
 // (holding, from the spot held at, on a shorter leash: back off a door) -
 // none while pressed - and the awake monsters nearer than they are kept off
 // (KEEP_PUSH), which it backs away from, pressed toward the room to back
-// off further; keeping the target where the shots find it (ShotsFind; the
+// off further, not into a dead end (DEAD_END_COST); keeping the target where
+// the shots find it (ShotsFind; the
 // user: strafing into a corridor and out, the bot looked to be peeking round
 // the corner), and open floor before a passage; out of the sight of the other
 // monsters that shoot (Exposure); and out of the way of projectiles
@@ -6747,6 +6968,9 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
     double was_speed = sqrt(move.x * move.x + move.y * move.y);
     int bfg_cone[MAX_BFG_CONE];
     int num_bfg_cone = BfgCone(me, bfg_cone, MAX_BFG_CONE);
+    int start_cell = K_Map_CellAt(me.x, me.y), out_cell = -1;
+    boolean dead_way = false;
+    k_vec2_t dead_at = { 0.0, 0.0 }, out_at = { 0.0, 0.0 };
 
     // The way taken the tic before (MOVE_KEEP).
     if (moved_tic == leveltime - 1 && was_speed > 1e-6)
@@ -6832,6 +7056,45 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
         }
     }
 
+    // Pressed in a dead end already: the way out through its mouth, while
+    // the player is nearer that than what presses it (DEAD_END_*).
+    if (pressed && start_cell >= 0)
+    {
+        const k_graph_t *graph = K_Graph_Get();
+
+        for (k = 0; k < graph->link_count[start_cell] && out_cell < 0; ++k)
+        {
+            const k_link_t *link = &graph->links[graph->first_link[start_cell] + k];
+            const k_portal_t *portal = &graph->portals[link->portal];
+            k_vec2_t mid = { (portal->a.x + portal->b.x) * 0.5, (portal->a.y + portal->b.y) * 0.5 };
+
+            if (portal->jump >= 0 || portal->teleport_from >= 0
+             || K_Graph_CanCross(link->portal, start_cell) != K_CROSS_OPEN
+             || !DeadEnd(start_cell, link->neighbor, mid, hurts))
+            {
+                continue;
+            }
+
+            for (i = 0; i < num_pushers
+                        && Distance(monsters[pushers[i]].at, mid) > Distance(me, mid); ++i)
+            {
+            }
+
+            if (i == num_pushers)
+            {
+                out_cell = link->neighbor;
+                out_at = mid;
+            }
+        }
+
+        if (out_cell >= 0 && monster_mobjs[presser] != out_logged_mo)
+        {
+            out_logged_mo = monster_mobjs[presser];
+            K_Log(K_LOG_COMBAT, K_LOG_INFO, "pressed by the %s in a dead end - out through "
+                  "(%.0f,%.0f) first", monsters[presser].name, out_at.x, out_at.y);
+        }
+    }
+
     FindTrips(me, ROOM_REACH + PLAYER_RADIUS);
 
     if (--strafe_tics <= 0 && !threats)
@@ -6905,7 +7168,24 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
 
         if (pressed)
         {
+            k_vec2_t exit;
+            double along;
+            int next = start_cell >= 0 ? RayExit(start_cell, me, ux, uy, &exit, &along) : -1;
+
             score += ROOM_WEIGHT * press * Room(me, ux, uy, floor, hurts);
+
+            // Out of the dead end the player is in; else not into one
+            // (DEAD_END_*).
+            if (out_cell >= 0)
+            {
+                score -= next == out_cell ? 0.0 : DEAD_END_COST;
+            }
+            else if (next >= 0 && along <= ROOM_REACH && DeadEnd(next, start_cell, exit, hurts))
+            {
+                score -= DEAD_END_COST;
+                dead_way = true;
+                dead_at = exit;
+            }
         }
         else if (!chase)
         {
@@ -6960,6 +7240,13 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
             move.y = uy * speed;
             found = true;
         }
+    }
+
+    if (dead_way && presser >= 0 && monster_mobjs[presser] != dead_logged_mo)
+    {
+        dead_logged_mo = monster_mobjs[presser];
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, "backing off from the %s - not into the dead end past "
+              "(%.0f,%.0f)", monsters[presser].name, dead_at.x, dead_at.y);
     }
 
     // Hemmed in, the player stands. Every way taking more than SOAK_COST -
@@ -7579,7 +7866,8 @@ static boolean HiddenAt(int away, boolean from_pack, k_vec2_t at, double floor)
 // middle, walked to through open crossings (each at its point clear of the
 // monsters that can come, CrossAt), none on a floor that hurts unless the
 // player stands on one, nor by any monster (ClearOfAll), a hide's in sight
-// of none near (UnseenNear); the way there, the spot last.
+// of none near (UnseenNear), nor in a dead end (DeadEnd); the way there, the
+// spot last.
 static boolean FindRetreat(const player_t *player, int away, boolean hide, boolean from_pack,
                            k_vec2_t *points, int *num_points)
 {
@@ -7659,7 +7947,9 @@ static boolean FindRetreat(const player_t *player, int away, boolean hide, boole
             {
                 double score = length + DUCK_SEEN * Exposure(c->centroid, floor);
 
-                if (score < best_score)
+                // Not in a dead end (DEAD_END_*): what presses follows.
+                if (score < best_score
+                 && !DeadEnd(cell, cover_from[cell], cover_entry[cell], hurts))
                 {
                     best_score = score;
                     best = cell;
@@ -10152,8 +10442,15 @@ void K_Combat_Reset(void)
     move.x = move.y = 0.0;
     pressed = false;
     pressed_mo = NULL;
+    dead_logged_mo = NULL;
+    out_logged_mo = NULL;
     presser = -1;
     press = 0.0;
+
+    for (i = 0; i < DEAD_MEMO; ++i)
+    {
+        dead_memo[i].tic = -1;
+    }
     retreating = false;
     retreat_hide = false;
     seen_tics = 0;
