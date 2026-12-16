@@ -627,6 +627,23 @@ static boolean GoalLine(const k_activity_t *activity, char *buf, char *base, int
             M_StringCopy(buf, base, len);
             return true;
 
+        // A line of its own (the user): what is crushed.
+        case K_ACT_CRUSH:
+            if (activity->detail > 1)
+            {
+                Plural(activity->name != NULL ? activity->name : "monster", target,
+                       sizeof(target));
+                M_snprintf(base, len, "CRUSHING THE %s", target);
+            }
+            else
+            {
+                M_snprintf(base, len, "CRUSHING THE %s",
+                           activity->name != NULL ? activity->name : "MONSTER");
+            }
+
+            M_StringCopy(buf, base, len);
+            return true;
+
         case K_ACT_BOSS:
             if (activity->flag)
             {
@@ -1075,6 +1092,11 @@ static void Lines(want_t *goal, want_t *sub, Uint32 now)
     else if (activity.sub == K_ACT_BARREL)
     {
         M_StringCopy(fix, "CLEARING BARRELS FROM THE WAY", sizeof(fix));
+    }
+    else if (activity.sub == K_ACT_CRUSH)
+    {
+        M_StringCopy(fix, activity.sub_flag ? "WAITING FOR MONSTERS TO BE CRUSHED"
+                                            : "STARTING THE CRUSHER", sizeof(fix));
     }
 
     WaitLine(&activity, wait, sizeof(wait));

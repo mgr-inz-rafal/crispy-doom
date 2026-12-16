@@ -16,6 +16,8 @@
 extern "C" {
 #endif
 
+struct mobj_s;
+
 typedef enum
 {
     K_KEY_BLUE,
@@ -72,6 +74,26 @@ int K_Specials_ByExitLine(double x, double y);
 // chaingun's pit, 56 below the floor round it, the crusher set going on the
 // way in, the floor raised only by a switch outside; crushed).
 int K_Specials_UnderCrusher(double x, double y);
+
+// The live monsters a crusher line's crusher would crush, shut in where they
+// stand: with no way out for a monster of their height (no step nor drop
+// over 24 for one that walks, no line that blocks monsters crossed, no
+// teleporter) but to a few map cells, a quarter or more of their floor in
+// the sectors with the line's tag. With player, none of those cells the
+// player's: a crusher to set going is for monsters that cannot come at the
+// player; one already gone for keeps them while the player passes among
+// them (MUJDOOM MAP03: the way to line 398 from the hall's east end runs
+// through the Cyberdemon's pen - the player crosses what blocks monsters).
+// Returns how many; cost gets what fighting them would take in health
+// (K_Combat_KindCost), kind the costliest one's (mobjtype_t, -1 for none);
+// at and eye, if not NULL, where each stands and the height its eyes are
+// at, up to max.
+int K_Specials_CrushTargets(int line, int player, double *cost, int *kind, k_vec2_t *at,
+                            double *eye, int max);
+
+// Whether the monster is one of those (K_Specials_CrushTargets, the player
+// not counted).
+int K_Specials_Crushes(int line, const struct mobj_s *mo);
 
 // Exit lines (11 and 51 are pressed, 52 and 124 crossed); K_TRIGGER_NONE
 // for any other special.

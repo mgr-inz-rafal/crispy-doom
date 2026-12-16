@@ -1926,6 +1926,14 @@ static int wary_kills;
 static int wary_skip_until;
 static boolean hurry;
 
+// The line of the crusher the brain sets going or waits for, -1 if none
+// (K_Combat_Crushing); this tic's monsters it kills, by place in the list,
+// worked out for that line (crushed_line).
+static int crushing_line = -1;
+static int crushed_line = -1;
+static boolean *crush_kills;
+static int crush_kills_capacity;
+
 // Ducking (DUCK_REPLAN): the way there (the spot last) and the point gone
 // for, out of whose sight (a monster or a missile; compared, never
 // followed), what, since when, the tics since its blow was last coming,
@@ -3698,6 +3706,41 @@ static boolean Spared(int index)
         && fabs(monsters[index].at.y - telefrag_at.y) < block;
 }
 
+// Whether the monster (by its place in this tic's list) is shut in under
+// the crusher the brain sets going or waits for (K_Combat_Crushing), out of
+// reach of its blows (CLOSE_REACH): the crusher kills it - no target, not
+// kept off (the route to the crusher's line does not wait for it), not
+// walked warily past.
+static boolean Crushed(int index)
+{
+    return crushing_line >= 0 && crushed_line == crushing_line && crush_kills[index]
+        && monsters[index].distance >= CLOSE_REACH;
+}
+
+// Each tic, the list made anew: which monsters the crusher kills.
+static void UpdateCrushed(void)
+{
+    int i;
+
+    crushed_line = crushing_line;
+
+    if (crushing_line < 0)
+    {
+        return;
+    }
+
+    if (crush_kills_capacity < num_monsters)
+    {
+        crush_kills_capacity = monster_capacity;
+        crush_kills = realloc(crush_kills, crush_kills_capacity * sizeof(*crush_kills));
+    }
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        crush_kills[i] = K_Specials_Crushes(crushing_line, monster_mobjs[i]) != 0;
+    }
+}
+
 // Each tic: the monsters fighting another, logged as each is left alone, in
 // sight within TARGET_REACH (MAX_INFIGHT).
 static void UpdateInfighting(void)
@@ -4083,7 +4126,9 @@ static boolean BlockerWaited(int index, boolean done)
 // user - "easy to avoid"; E3M8, kept off as any, the cacodemons and the
 // baron were hidden from round corners up to 800 units off, the spider
 // mastermind shooting the bot all the way), nor one about to be
-// telefragged (Spared). One that
+// telefragged (Spared), nor one a crusher set going for kills (Crushed:
+// MUJDOOM MAP03, the Cyberdemon in its pen kept off 187 units short of the
+// line that crushes it, in the open, and the bot shot dead). One that
 // cannot come at the player too: from where it stands it shoots (E3M8: the
 // spider mastermind, 212 off, shot the bot dead as it picked up a rocket;
 // E3M9: a switch worked in the cyberdemon's sight). -1 if none.
@@ -4097,7 +4142,8 @@ static int Avoided(void)
         boolean kept = battle && monster_mobjs[i] == avoid_mo;
         double keep = SDL_max(Kind(monster->type)->keep, KEEP_AWAY) + (kept ? AVOID_PAST : 0.0);
 
-        if ((LeftAlone(i) || BlockerWaited(i, false)) && !Spared(i) && monster->awake
+        if ((LeftAlone(i) || BlockerWaited(i, false)) && !Spared(i) && !Crushed(i)
+         && monster->awake
          && monster->distance < keep
          && (monster->visible || (kept && leveltime - avoid_seen < AVOID_LINGER))
          && !(((monster_mobjs[i] == passed_mo && leveltime < passed_until)
@@ -4274,7 +4320,8 @@ static void ChooseTarget(const player_t *player)
         if (!monster->shootable || monster->distance > TARGET_REACH
          || (!monster->awake && monster->distance > ASLEEP_REACH)
          || (!bold && FarAndDodgeable(monster, monster_mobjs[i])) || IgnoredTarget(i)
-         || LeftAlone(i) || (monster->infighting && !BlockerWaited(i, true)) || Spared(i))
+         || LeftAlone(i) || (monster->infighting && !BlockerWaited(i, true)) || Spared(i)
+         || Crushed(i))
         {
             continue;
         }
@@ -4772,7 +4819,7 @@ static boolean VolleyAimable(int index)
 
     return VolleyMember(monster) && monster->shootable
         && (monster->hitscan || FoughtFar(monster->type) || OnWay(index) || Reaches(index))
-        && !IgnoredTarget(index) && !LeftAlone(index) && !Spared(index);
+        && !IgnoredTarget(index) && !LeftAlone(index) && !Spared(index) && !Crushed(index);
 }
 
 // The pack the monster (by its place in the list) is one of: those that can
@@ -9400,7 +9447,7 @@ static boolean WaryOf(int i)
 
     return monster->awake && !monster->infighting && Kind(monster->type)->cost > 0.0
         && SpawnHealth(monster->type) > WEAK_HEALTH && monster->distance <= WARY_REACH
-        && OnWay(i) && !LeftAlone(i) && !Spared(i)
+        && OnWay(i) && !LeftAlone(i) && !Spared(i) && !Crushed(i)
         && monster->type != MT_CYBORG && monster->type != MT_SPIDER;
 }
 
@@ -10559,6 +10606,8 @@ void K_Combat_Reset(void)
     wary_count = 0;
     wary_risk = 0.0;
     hurry = false;
+    crushing_line = -1;
+    crushed_line = -1;
     ducking = false;
     bfg_duck_soon = false;
     bfg_stay_from = NULL;
@@ -10593,6 +10642,7 @@ void K_Combat_Tick(int driving)
         target_mo = NULL;
     }
 
+    UpdateCrushed();
     UpdateHopeless(player);
     UpdateInfighting();
     UpdateHard(player);
@@ -11729,6 +11779,11 @@ void K_Combat_Telefrag(int on, double x, double y)
 void K_Combat_Hurry(int on)
 {
     hurry = on != 0;
+}
+
+void K_Combat_Crushing(int line)
+{
+    crushing_line = line;
 }
 
 void K_Combat_Escape(const char *why)

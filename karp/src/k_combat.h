@@ -235,6 +235,13 @@ int K_Combat_OnSpot(double x, double y);
 // target, not kept off nor hidden from, their area no hold's.
 void K_Combat_Telefrag(int on, double x, double y);
 
+// Set by the brain while it goes for a crusher's line, and while it waits
+// for the crusher (the line; -1 for none): the monsters shut in under it
+// (K_Specials_Crushes) are left alone - no target, not kept off, not walked
+// warily past; the crusher kills them, no ammo spent - but one within reach
+// of its blows.
+void K_Combat_Crushing(int line);
+
 // Set by the brain while it goes for health with health CRITICAL, or dashes
 // for a weapon or ammo close by, with why ("health CRITICAL, going for
 // health"); NULL when not: no fight is started, one going on is broken off,

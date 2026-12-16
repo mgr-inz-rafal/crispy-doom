@@ -18,6 +18,8 @@
 #include "p_local.h"
 #include "r_state.h"
 
+#include "k_combat.h"
+#include "k_graph.h"
 #include "k_specials.h"
 
 static const char *key_names[K_NUM_KEYS] = { "blue", "yellow", "red" };
@@ -1083,6 +1085,197 @@ int K_Specials_UnderCrusher(double x, double y)
     }
 
     return false;
+}
+
+// Shut in under a crusher (K_Specials_CrushTargets): from the map cell it
+// stands in, a monster of the height, floating or not, gets to SHUT_CELLS
+// at the most, none the player's (player_cell, -1 for none) - over
+// crossings on no line, or a two-sided line that blocks neither it nor
+// everything, with room for it between the higher floor and the lower
+// ceiling, and for one that walks no step up nor down over SHUT_STEP
+// (P_TryMove: monsters do not step off ledges); a door it opens itself is
+// open; never over a jump, nor a teleport line (it would be sent off).
+// Cells, not sectors: a sector may be in pieces apart (the user, Doom II
+// MAP06: four hell knights on a platform 128 over the floor round it, under
+// switch 587's crusher; MUJDOOM MAP03: a Cyberdemon in a room cut by a line
+// that blocks monsters, under line 398's crusher - sector 68 on both sides
+// of it, the player's on the other).
+// A monster counts as one the crusher kills when it is shut in so with
+// SHUT_UNDER or more of the floor it gets to under the crusher, where it
+// stands now or not: it roams there, and comes at the player through it
+// (MAP03: the Cyberdemon's room is the crusher's sector and as much again
+// beside it, its way west toward the player through the crusher).
+#define SHUT_CELLS 64
+#define SHUT_STEP (24 * FRACUNIT)
+#define SHUT_UNDER 0.25
+
+static boolean ShutIn(int cell, fixed_t height, boolean floats, int player_cell, int tag)
+{
+    const k_map_t *map = K_Map_Get();
+    const k_graph_t *graph = K_Graph_Get();
+    int region[SHUT_CELLS];
+    int count = 0, head = 0, i, k;
+    double floor = 0.0, under = 0.0;
+
+    if (cell < 0 || cell == player_cell || graph->generation != map->generation)
+    {
+        return false;
+    }
+
+    region[count++] = cell;
+
+    while (head < count)
+    {
+        int at = region[head++];
+        const sector_t *here = &sectors[map->subsectors[map->cells[at].subsector].sector];
+
+        for (i = 0; i < graph->link_count[at]; ++i)
+        {
+            const k_link_t *link = &graph->links[graph->first_link[at] + i];
+            const k_portal_t *portal = &graph->portals[link->portal];
+            int next = link->neighbor;
+            const sector_t *other = &sectors[map->subsectors[map->cells[next].subsector].sector];
+            int o = (int) (other - sectors);
+
+            if (portal->jump >= 0)
+            {
+                continue;
+            }
+
+            for (k = 0; k < count && region[k] != next; ++k)
+            {
+            }
+
+            if (k < count
+             || (portal->line >= 0 && (lines[portal->line].flags & (ML_BLOCKING | ML_BLOCKMONSTERS)))
+             || (other != here && !monster_door[o]
+                 && (SDL_min(here->ceilingheight, other->ceilingheight)
+                     - SDL_max(here->floorheight, other->floorheight) < height
+                     || (!floats && abs(here->floorheight - other->floorheight) > SHUT_STEP))))
+            {
+                continue;
+            }
+
+            if (portal->teleport_from >= 0 || next == player_cell || count == SHUT_CELLS)
+            {
+                return false;
+            }
+
+            region[count++] = next;
+        }
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        const k_cell_t *c = &map->cells[region[i]];
+
+        floor += c->area;
+        under += sectors[map->subsectors[c->subsector].sector].tag == tag ? c->area : 0.0;
+    }
+
+    return floor > 0.0 && under >= SHUT_UNDER * floor;
+}
+
+// The line's crusher's tag (0 for none) and the box of its sectors with a
+// region's reach (SHUT_CELLS) round them: no monster further off is looked at.
+static int CrushBox(int line, fixed_t *box)
+{
+    int tag = line >= 0 && line < numlines ? lines[line].tag : 0;
+    int s;
+
+    if (tag == 0 || monster_door == NULL)
+    {
+        return 0;
+    }
+
+    M_ClearBox(box);
+
+    for (s = 0; s < numsectors; ++s)
+    {
+        if (sectors[s].tag == tag)
+        {
+            M_AddToBox(box, sector_box[s][BOXLEFT], sector_box[s][BOXBOTTOM]);
+            M_AddToBox(box, sector_box[s][BOXRIGHT], sector_box[s][BOXTOP]);
+        }
+    }
+
+    box[BOXLEFT] -= CAGE_SPAN;
+    box[BOXRIGHT] += CAGE_SPAN;
+    box[BOXBOTTOM] -= CAGE_SPAN;
+    box[BOXTOP] += CAGE_SPAN;
+    return tag;
+}
+
+// Whether the monster is one the line's crusher (its tag, its box) kills.
+static boolean CrushesIt(const mobj_t *mo, int tag, const fixed_t *box, int player_cell)
+{
+    return mo->health > 0 && ((mo->flags & MF_COUNTKILL) || mo->type == MT_SKULL)
+        && mo->x >= box[BOXLEFT] && mo->x <= box[BOXRIGHT]
+        && mo->y >= box[BOXBOTTOM] && mo->y <= box[BOXTOP]
+        && ShutIn(K_Map_CellAt((double) mo->x / FRACUNIT, (double) mo->y / FRACUNIT),
+                  mo->height, (mo->flags & MF_FLOAT) != 0, player_cell, tag);
+}
+
+int K_Specials_CrushTargets(int line, int player, double *cost, int *kind, k_vec2_t *at,
+                            double *eye, int max)
+{
+    const mobj_t *mo = players[consoleplayer].mo;
+    int player_cell = player && mo != NULL
+                    ? K_Map_CellAt((double) mo->x / FRACUNIT, (double) mo->y / FRACUNIT)
+                    : -1;
+    const thinker_t *thinker;
+    fixed_t box[4];
+    double most = -1.0;
+    int count = 0, tag = CrushBox(line, box);
+
+    *cost = 0.0;
+    *kind = -1;
+
+    if (tag == 0)
+    {
+        return 0;
+    }
+
+    for (thinker = thinkercap.next; thinker != &thinkercap; thinker = thinker->next)
+    {
+        double each;
+
+        mo = (const mobj_t *) thinker;
+
+        if (thinker->function.acp1 != (actionf_p1) P_MobjThinker
+         || !CrushesIt(mo, tag, box, player_cell))
+        {
+            continue;
+        }
+
+        each = K_Combat_KindCost(mo->type);
+        *cost += each;
+
+        if (at != NULL && count < max)
+        {
+            at[count].x = (double) mo->x / FRACUNIT;
+            at[count].y = (double) mo->y / FRACUNIT;
+            eye[count] = (double) (mo->z + mo->height * 3 / 4) / FRACUNIT;
+        }
+
+        ++count;
+
+        if (each > most)
+        {
+            most = each;
+            *kind = mo->type;
+        }
+    }
+
+    return count;
+}
+
+int K_Specials_Crushes(int line, const struct mobj_s *mo)
+{
+    fixed_t box[4];
+    int tag = CrushBox(line, box);
+
+    return tag != 0 && CrushesIt(mo, tag, box, -1);
 }
 
 // Dead monsters of a kind: their corpses.

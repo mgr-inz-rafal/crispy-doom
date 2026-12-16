@@ -77,6 +77,9 @@ typedef enum
                             // resting where it fell back to
     K_ACT_IDLE,             // the level ends with a boss's death, and it is
                             // dying (k_specials.h: K_Specials_BossEnding)
+    K_ACT_CRUSH,            // monsters crushed with a crusher the player sets
+                            // going: detail how many, name the costliest
+                            // kind's, flag 1 once going, waited out
 } k_actkind_t;
 
 // An explorer's place gone to on the way to the goal.
@@ -126,7 +129,7 @@ typedef enum
 typedef struct
 {
     // The goal: the highest on the list of a key, the exit (the sweep while
-    // it fetches), a boss, or a fall back - an item, a place, a switch or
+    // it fetches), a boss, a crusher set going, or a fall back - an item, a place, a switch or
     // barrels in its way, a walk somewhere that is no fall back (a way out of
     // a loop, a click) and a telefrag are under it. With none of those on the
     // list, a switch or barrels alone are the goal; a level ending with a

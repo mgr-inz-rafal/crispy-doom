@@ -411,6 +411,38 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 #define TELEFRAG_OFF TICRATE
 #define TELEFRAG_LANDED 32.0
 
+// Crushers as weapons (the user: "the fight with hell knights - and with the
+// spider mastermind on ultra violence - is a waste of ammo and time, since
+// we can enable the crushing ceiling and let it do the job"; Doom II MAP06,
+// switch 587 over four knights on a platform; MUJDOOM MAP03, line 398 over
+// the Cyberdemon's pen, crossed by chance in one run of 8, the only one it
+// died in). Looked for every CRUSH_CHECK_TICS, in a fight too, with no item
+// run for - but one whose way goes in under the crusher, left till it has
+// done its work - and no fall back on: a line that sets a crusher going, its
+// crusher at rest, over monsters shut in where they stand that a fight
+// would cost CRUSH_WORTH or more of health (K_Specials_CrushTargets), the
+// line within CRUSH_REACH by an open way that does not go in under the
+// crusher (WayUnder; MUJDOOM MAP03: the way to line 398 from the hall's east
+// end runs through the Cyberdemon's pen, line 395 shutting in monsters, not
+// the player; by the teleporter it does not) - a walk-over line not on the
+// edge of the crusher's own sectors either (crossed, the player would stand
+// under it). The way there, and the wait, leave those it kills alone
+// (K_Combat_Crushing: neither fought nor kept off - MAP03, the bot kept off
+// the Cyberdemon 187 units short of the line, in the open, and was shot
+// dead). The line is worked; then the player waits at the nearest spot
+// within CRUSH_WATCH that none of them sees and no crusher works over,
+// fighting what comes. Done once none is left there, or after
+// CRUSH_MOST (a Cyberdemon, 4000 health, takes two passes of a crusher that
+// slows to an eighth as it presses: some 50 s, under it all the while);
+// failed if the crusher has not set going CRUSH_START after the line was
+// worked.
+#define CRUSH_CHECK_TICS TICRATE
+#define CRUSH_WORTH 20.0
+#define CRUSH_REACH 2048.0
+#define CRUSH_WATCH 768.0
+#define CRUSH_START (2 * TICRATE)
+#define CRUSH_MOST (90 * TICRATE)
+
 // The floors that hurt on a detour (k_path.h: damage) - there and on, less
 // what the route takes anyway - count against it, each point of health as
 // DAMAGE_WAY units of detour, as the pathfinder counts them; and health is
@@ -707,6 +739,8 @@ typedef enum
                             // landing spot (TELEFRAG_REACH)
     GOAL_PLACE,             // a place off the way, for an explorer: an area
                             // to visit, a secret to find (PLACE_AREA_REACH)
+    GOAL_CRUSH,             // a crusher set going over monsters shut in, and
+                            // waited out (CRUSH_*)
 } goal_type_t;
 
 // A place a goal can be met, and what to do there.
@@ -729,10 +763,15 @@ typedef struct
                             // GOAL_ITEM: the item (K_Items_Get); GOAL_BARREL:
                             // the barrel's block (k_block_t); GOAL_KILL: the
                             // kind (mobjtype_t); GOAL_TELEFRAG: the
-                            // teleporter (k_graph.h: teleports)
+                            // teleporter (k_graph.h: teleports); GOAL_CRUSH:
+                            // the crusher's line
     k_vec2_t point;         // GOAL_GOTO
     int victim;             // GOAL_TELEFRAG: the kind on the spot, and the
-    int off;                // tics nothing tough has stood there, in a row
+    int off;                // tics nothing tough has stood there, in a row;
+                            // GOAL_CRUSH: the costliest kind shut in under the
+                            // crusher, and how many (used: the line worked,
+                            // wait the tics since, shooting at the spot
+                            // waiting)
 
     // Not planned until a candidate is chosen; planned again when it
     // fails, or a goal in front of this one ends.
@@ -938,6 +977,7 @@ static int back_cell = -1;              // where the player stood before a
 static int back_until;                  // teleporter brought it here, looked
                                         // at until then (WAY_BACK_TICS)
 static int telefrag_check_tic;          // when to look for telefrags next
+static int crush_check_tic;             // and for crushers (CRUSH_*)
 static int *telefrag_skip;              // per teleporter: not looked at before
 static int telefrag_skip_size;          // this (TELEFRAG_SKIP)
 static int pass_portal = -1;            // the crossing a lift or door opens,
@@ -994,6 +1034,19 @@ static void GoalName(const goal_t *goal, char *buf, int len)
         case GOAL_TELEFRAG:
             M_snprintf(buf, len, "TELEFRAG THE %s", K_Combat_KindName(goal->victim));
             M_ForceUppercase(buf);
+            break;
+
+        case GOAL_CRUSH:
+            if (goal->off > 1)
+            {
+                M_snprintf(buf, len, "CRUSH %d MONSTERS (line %d)", goal->off, goal->param);
+            }
+            else
+            {
+                M_snprintf(buf, len, "CRUSH THE %s (line %d)", K_Combat_KindName(goal->victim),
+                           goal->param);
+                M_ForceUppercase(buf);
+            }
             break;
 
         case GOAL_PLACE:
@@ -1836,6 +1889,103 @@ static int DoorKeyInTheWay(const candidate_t *candidate, int *door)
     return -1;
 }
 
+// Where to wait for a crusher to do its work (CRUSH_WATCH): the middles of
+// cells within it - the player's own too - that none of the monsters it is
+// set going for sees (K_Specials_CrushTargets), no crusher works over and no
+// floor hurts, the nearest first, up to max; with none, where the player
+// stands.
+static int CrushWatchSpots(const goal_t *goal, candidate_t *out, int max)
+{
+    const k_map_t *map = K_Map_Get();
+    int tag = lines[goal->param].tag;
+    k_vec2_t watchers[MAX_CANDIDATES];
+    double eyes[MAX_CANDIDATES], away[MAX_CANDIDATES], cost;
+    int num_watchers, count = 0, kind, i, k, m;
+    k_pose_t player;
+
+    if (!K_Map_GetPlayer(&player))
+    {
+        return 0;
+    }
+
+    max = SDL_min(max, MAX_CANDIDATES);
+    num_watchers = SDL_min(K_Specials_CrushTargets(goal->param, false, &cost, &kind, watchers,
+                                                   eyes, MAX_CANDIDATES),
+                           MAX_CANDIDATES);
+
+    for (i = 0; i < map->num_cells; ++i)
+    {
+        const k_cell_t *cell = &map->cells[i];
+        int sector = map->subsectors[cell->subsector].sector;
+        double distance = hypot(cell->centroid.x - player.x, cell->centroid.y - player.y);
+        double floor;
+        int worst = -1;
+
+        if (distance > CRUSH_WATCH || sectors[sector].tag == tag
+         || K_Specials_UnderCrusher(cell->centroid.x, cell->centroid.y)
+         || K_Map_FloorDamage(sector) > 0.0
+         || K_Graph_Clearance(cell->centroid, PLAYER_RADIUS + 1.0) <= PLAYER_RADIUS)
+        {
+            continue;
+        }
+
+        // Kept the max nearest: past the farthest kept, not looked at.
+        if (count == max)
+        {
+            for (worst = 0, k = 1; k < count; ++k)
+            {
+                if (away[k] > away[worst])
+                {
+                    worst = k;
+                }
+            }
+
+            if (distance >= away[worst])
+            {
+                continue;
+            }
+        }
+
+        floor = K_Map_CellFloor(i);
+
+        for (m = 0; m < num_watchers; ++m)
+        {
+            if (K_Sight_Check(watchers[m].x, watchers[m].y, eyes[m], cell->centroid.x,
+                              cell->centroid.y, floor, floor + PLAYER_HEIGHT))
+            {
+                break;
+            }
+        }
+
+        if (m < num_watchers)
+        {
+            continue;
+        }
+
+        k = worst >= 0 ? worst : count++;
+        away[k] = distance;
+        out[k].at = cell->centroid;
+        out[k].kind = K_GOAL_POINT;
+        out[k].line = -1;
+        out[k].door = -1;
+        M_snprintf(out[k].what, sizeof(out[k].what), "spot out of their sight at (%.0f,%.0f)",
+                   cell->centroid.x, cell->centroid.y);
+    }
+
+    if (count == 0 && max > 0)
+    {
+        out[0].at.x = player.x;
+        out[0].at.y = player.y;
+        out[0].kind = K_GOAL_POINT;
+        out[0].line = -1;
+        out[0].door = -1;
+        M_StringCopy(out[0].what, "spot where the player stands", sizeof(out[0].what));
+        count = 1;
+    }
+
+    return count;
+}
+
 static int Candidates(const goal_t *goal, candidate_t *out, int max)
 {
     const k_map_t *map = K_Map_Get();
@@ -2005,6 +2155,24 @@ static int Candidates(const goal_t *goal, candidate_t *out, int max)
                                what, line);
                     ++count;
                 }
+            }
+            break;
+
+        // The crusher's line while it is not worked; then a spot to wait at
+        // (CRUSH_WATCH).
+        case GOAL_CRUSH:
+            if (goal->used)
+            {
+                count = CrushWatchSpots(goal, out, max);
+            }
+            else if (lines[goal->param].special != 0
+                  && LineCandidate(goal->param,
+                                   K_Specials_MoverTrigger(K_Specials_LineSpecial(goal->param)),
+                                   K_Specials_MoverTrigger(K_Specials_LineSpecial(goal->param))
+                                   == K_TRIGGER_USE ? "crusher switch" : "crusher line", &out[0]))
+            {
+                out[0].door = -1;
+                count = 1;
             }
             break;
 
@@ -2744,11 +2912,17 @@ static void Go(goal_t *goal, const candidate_t *candidate, double length,
 
     goal->chosen = *candidate;
     goal->planned = true;
-    goal->used = false;
     goal->moving = false;
     goal->changed = false;
-    goal->wait = 0;
     goal->waited = 0;
+
+    // A crusher's line worked stays worked, its wait going on.
+    if (goal->type != GOAL_CRUSH)
+    {
+        goal->used = false;
+        goal->wait = 0;
+    }
+
     goal->idle = false;
     goal->landing = false;
     goal->shooting = false;
@@ -2853,7 +3027,9 @@ static boolean HasOpenWay(const goal_t *goal, const k_pose_t *player)
 // is a detour, not a fix for the goals below it, which have their way: only
 // the item and the fixes pushed for it count (Doom II MAP04: the switch for
 // the bars before a shotgun was dropped with the shotgun, every second); so
-// is a telefrag, a fall back, a way back opened (ConsiderWayBack), a wander
+// is a telefrag, a crusher set going (ConsiderCrush: MUJDOOM MAP03, CRUSH THE
+// CYBERDEMON dropped the tic after it was added, every second, for the place
+// under it), a fall back, a way back opened (ConsiderWayBack), a wander
 // out of a loop (BreakLoop), and a chase (ConsiderChase). Nor is a fix
 // pushed for the way out of the goal under it (WayOut) dropped for that
 // goal's way in: open, it is the trap (E3M4: the switch that raises the
@@ -2878,8 +3054,8 @@ static boolean DropNeedless(void)
     for (i = depth - 1; i >= 0; --i)
     {
         if (goals[i].type == GOAL_ITEM || goals[i].type == GOAL_TELEFRAG
-         || goals[i].type == GOAL_PLACE || goals[i].fallback || goals[i].way_back
-         || goals[i].wander || goals[i].chase)
+         || goals[i].type == GOAL_PLACE || goals[i].type == GOAL_CRUSH || goals[i].fallback
+         || goals[i].way_back || goals[i].wander || goals[i].chase)
         {
             base = i;
             break;
@@ -3244,6 +3420,7 @@ static void PlanGoal(goal_t *goal)
              : goal->type == GOAL_ITEM ? "it is gone, or no spot touches it"
              : goal->type == GOAL_BARREL ? "no safe spot to shoot it from"
              : goal->type == GOAL_TELEFRAG ? "no way through the teleporter now"
+             : goal->type == GOAL_CRUSH && !goal->used ? "its line works no more"
              : "no way there");
 
     for (i = 0; i < count; ++i)
@@ -6775,6 +6952,238 @@ static int TelefragOn(void)
     return -1;
 }
 
+// Whether the crusher of the tag works now: any sector with the tag moving.
+static boolean CrusherGoing(int tag)
+{
+    int s;
+
+    for (s = 0; tag != 0 && s < numsectors; ++s)
+    {
+        if (sectors[s].tag == tag && K_Graph_SectorMover(s) != K_MOVER_NONE)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The line of the topmost CRUSH goal, gone for or worked, -1 if none. With
+// it on top, combat leaves the monsters its crusher kills alone
+// (K_Combat_Crushing) - not under a detour on it, whose way may lead among
+// them.
+static int CrushOn(void)
+{
+    int i;
+
+    for (i = depth - 1; i >= 0; --i)
+    {
+        if (goals[i].type == GOAL_CRUSH)
+        {
+            return goals[i].param;
+        }
+    }
+
+    return -1;
+}
+
+// Whether a way goes in under the crusher of the tag, where those it kills
+// roam: through a cell of its sectors after one of none (from among them,
+// the way out is no way in).
+static boolean WayUnder(const k_path_t *path, int tag)
+{
+    const k_map_t *map = K_Map_Get();
+    boolean out = false;
+    int k;
+
+    for (k = 0; path != NULL && k < path->num_cells; ++k)
+    {
+        const k_cell_t *cell = &map->cells[path->cells[k]];
+        boolean under = sectors[map->subsectors[cell->subsector].sector].tag == tag;
+
+        if (under && out)
+        {
+            return true;
+        }
+
+        out = out || !under;
+    }
+
+    return false;
+}
+
+// A crusher to set going over monsters shut in under it (CRUSH_*), in a
+// fight too (they are fought no more once it is on top). Not over an item
+// run but one whose way goes in under that crusher (WayUnder), among those
+// it kills - the crusher first (MUJDOOM MAP03, 3 runs of 8: the soulsphere's
+// way by the teleporter into the hall's west end, past line 398 and on
+// through the Cyberdemon's pen, judged guarded only with the Cyberdemon in
+// sight; kept off it in the open, no crusher looked for meanwhile, and shot
+// dead). Returns true if one was added.
+static boolean ConsiderCrush(goal_t *goal)
+{
+    double best_cost = 0.0, best_way = 0.0;
+    int best = -1, best_count = 0, best_kind = -1, i;
+    const k_path_t *item_way = NULL;
+    k_pose_t player;
+    k_vec2_t start;
+    goal_t *crush;
+    char name[64];
+
+    if (leveltime < crush_check_tic)
+    {
+        return false;
+    }
+
+    crush_check_tic = leveltime + CRUSH_CHECK_TICS;
+
+    if (goal->type == GOAL_ITEM && goal->planned)
+    {
+        item_way = K_Nav_GetPath();
+    }
+
+    if (depth >= MAX_FIXES || goal->type == GOAL_CRUSH
+     || (goal->type == GOAL_ITEM && item_way == NULL)
+     || goal->type == GOAL_BARREL || goal->type == GOAL_TELEFRAG || goal->fallback
+     || goal->resting || CrushOn() >= 0 || !K_Map_GetPlayer(&player) || player.cell < 0)
+    {
+        return false;
+    }
+
+    start.x = player.x;
+    start.y = player.y;
+
+    for (i = 0; i < numlines; ++i)
+    {
+        const line_t *line = &lines[i];
+        k_trigger_t trigger;
+        candidate_t candidate;
+        double cost;
+        int count, kind;
+
+        if (line->tag == 0 || !K_Specials_Crusher(line->special) || !Allowed(GOAL_CRUSH, i)
+         || CrusherGoing(line->tag) || (item_way != NULL && !WayUnder(item_way, line->tag)))
+        {
+            continue;
+        }
+
+        trigger = K_Specials_MoverTrigger(line->special);
+
+        // Crossed on the edge of its own sectors, the player would stand
+        // under it.
+        if (trigger == K_TRIGGER_CROSS
+         && ((line->frontsector != NULL && line->frontsector->tag == line->tag)
+             || (line->backsector != NULL && line->backsector->tag == line->tag)))
+        {
+            continue;
+        }
+
+        count = K_Specials_CrushTargets(i, true, &cost, &kind, NULL, NULL, 0);
+
+        if (count == 0 || cost < CRUSH_WORTH || cost <= best_cost
+         || !LineCandidate(i, trigger, "crusher line", &candidate)
+         || hypot(candidate.at.x - player.x, candidate.at.y - player.y) > CRUSH_REACH)
+        {
+            continue;
+        }
+
+        K_Path_Find(&probe, start, player.cell, candidate.at);
+
+        if (probe.result != K_PATH_FOUND || probe.length > CRUSH_REACH
+         || WayUnder(&probe, line->tag))
+        {
+            continue;
+        }
+
+        best = i;
+        best_cost = cost;
+        best_count = count;
+        best_kind = kind;
+        best_way = probe.length;
+    }
+
+    if (best < 0)
+    {
+        return false;
+    }
+
+    crush = Push(GOAL_CRUSH, best);
+    crush->victim = best_kind;
+    crush->off = best_count;
+    GoalName(crush, name, sizeof(name));
+    K_Log(K_LOG_BRAIN, K_LOG_INFO, "added %s - %d shut in under its crusher, %.0f of health to "
+          "fight, the %s the worst; its %s %.0f units off", name, best_count, best_cost,
+          K_Combat_KindName(best_kind),
+          K_Specials_MoverTrigger(lines[best].special) == K_TRIGGER_USE ? "switch" : "line",
+          best_way);
+    return true;
+}
+
+// A CRUSH goal on top, each tic: done once none is left under the crusher;
+// dropped while its way goes in under the crusher (WayUnder; added again
+// once a way that does not comes up); the line found worked (the crusher
+// going) - to the spot to wait at; failed if the crusher has not set going
+// CRUSH_START after; done after CRUSH_MOST. True if it is over, or planned
+// again.
+static boolean UpdateCrush(goal_t *goal)
+{
+    int tag = lines[goal->param].tag, kind;
+    boolean going = CrusherGoing(tag);
+    double cost;
+    int count = K_Specials_CrushTargets(goal->param, false, &cost, &kind, NULL, NULL, 0);
+    char name[64], why[64];
+
+    if (count == 0)
+    {
+        DoneGoal(goal->used ? "none left under the crusher" : "none shut in under it now");
+        return true;
+    }
+
+    goal->off = count;
+    goal->victim = kind;
+
+    if (!goal->used && !going && goal->planned && WayUnder(K_Nav_GetPath(), tag))
+    {
+        GoalName(goal, name, sizeof(name));
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s dropped - its way goes in under the crusher, "
+              "among them", name);
+        Pop();
+        return true;
+    }
+
+    if (!goal->used && going)
+    {
+        GoalName(goal, name, sizeof(name));
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: the crusher is going - waiting out of their sight",
+              name);
+        goal->used = true;
+        goal->wait = 0;
+        goal->planned = false;
+        K_Nav_Clear();
+        return true;
+    }
+
+    if (!goal->used)
+    {
+        return false;
+    }
+
+    if (++goal->wait >= CRUSH_START && !going)
+    {
+        FailGoal("its crusher did not set going");
+        return true;
+    }
+
+    if (goal->wait >= CRUSH_MOST)
+    {
+        M_snprintf(why, sizeof(why), "waited %d s, %d still there", CRUSH_MOST / TICRATE, count);
+        DoneGoal(why);
+        return true;
+    }
+
+    return false;
+}
+
 // Whether a route ends by the teleporter (an index into teleports): its last
 // crossing teleports the player to the spot, not walks it there.
 static boolean LandsBy(const k_path_t *path, int teleport)
@@ -7610,6 +8019,7 @@ void K_Brain_Reset(void)
     last_known = false;
     back_cell = -1;
     telefrag_check_tic = 0;
+    crush_check_tic = 0;
     pass_portal = -1;
     pass_excused = -1;
     chase_kind = -1;
@@ -7757,6 +8167,8 @@ void K_Brain_Tick(void)
     telefrag = TelefragOn();
     K_Combat_Telefrag(telefrag >= 0, telefrag >= 0 ? K_Graph_Get()->teleports[telefrag].to.x : 0.0,
                       telefrag >= 0 ? K_Graph_Get()->teleports[telefrag].to.y : 0.0);
+    K_Combat_Crushing(depth > 0 && goals[depth - 1].type == GOAL_CRUSH ? goals[depth - 1].param
+                                                                       : -1);
 
     if (depth == 0 && exit_wanted)
     {
@@ -7809,6 +8221,11 @@ void K_Brain_Tick(void)
     if (goal->type == GOAL_KILL && K_Specials_FindMonsters(goal->param, NULL, 0) == 0)
     {
         DoneGoal("every one is dead");
+        return;
+    }
+
+    if (goal->type == GOAL_CRUSH && UpdateCrush(goal))
+    {
         return;
     }
 
@@ -7871,6 +8288,28 @@ void K_Brain_Tick(void)
         return;
     }
 
+    // Its way goes in under the crusher a CRUSH goal below sets going, among
+    // those it kills: left for now, the crusher first (ConsiderCrush; MUJDOOM
+    // MAP03: the soulsphere gone for over the goal of line 398, by a way
+    // through the Cyberdemon's pen, and the bot shot dead there).
+    if (goal->type == GOAL_ITEM && goal->planned && CrushOn() >= 0
+     && WayUnder(K_Nav_GetPath(), lines[CrushOn()].tag))
+    {
+        char name[64];
+
+        GoalName(goal, name, sizeof(name));
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s dropped - its way goes in under the crusher, among "
+              "those it kills; left for now", name);
+
+        if (goal->param < item_skip_size)
+        {
+            item_skip[goal->param] = leveltime + ITEM_SKIP_TICS;
+        }
+
+        Pop();
+        return;
+    }
+
     if (goal->type == GOAL_TELEFRAG && UpdateTelefrag(goal))
     {
         return;
@@ -7892,7 +8331,7 @@ void K_Brain_Tick(void)
 
     if (DoneIfOpen(goal) || ConsiderHeldUp(goal) || ConsiderChase() || ConsiderFallBack()
      || ConsiderWayBack(goal) || ConsiderTelefrag(goal) || ConsiderItems(goal)
-     || ConsiderPlaces(goal) || ConsiderChained(goal))
+     || ConsiderCrush(goal) || ConsiderPlaces(goal) || ConsiderChained(goal))
     {
         return;
     }
@@ -7953,6 +8392,12 @@ void K_Brain_Tick(void)
             K_Nav_Clear();
         }
 
+        return;
+    }
+
+    // At the spot, waiting for the crusher; a fight comes first.
+    if (goal->type == GOAL_CRUSH && goal->shooting)
+    {
         return;
     }
 
@@ -8031,6 +8476,24 @@ void K_Brain_Tick(void)
             else if (goal->type == GOAL_TELEFRAG)
             {
                 DoneGoal("landed on the spot");
+            }
+            else if (goal->type == GOAL_CRUSH && !goal->used)
+            {
+                char name[64];
+
+                // The line worked: to a spot out of their sight.
+                GoalName(goal, name, sizeof(name));
+                K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: its line worked - waiting out of their "
+                      "sight", name);
+                goal->used = true;
+                goal->wait = 0;
+                goal->planned = false;
+                K_Nav_Clear();
+            }
+            else if (goal->type == GOAL_CRUSH)
+            {
+                goal->shooting = true;
+                M_StringCopy(goal->note, "waiting for the crusher", sizeof(goal->note));
             }
             else if (goal->type == GOAL_PLACE)
             {
@@ -8184,6 +8647,13 @@ static void Purpose(const goal_t *goal, boolean fetching, k_actkind_t *kind, int
             *detail = goal->victim;
             *name = K_Combat_KindName(goal->victim);
             break;
+
+        case GOAL_CRUSH:
+            *kind = K_ACT_CRUSH;
+            *detail = goal->off;
+            *flag = goal->used;
+            *name = K_Combat_KindName(goal->victim);
+            break;
     }
 }
 
@@ -8293,6 +8763,20 @@ void K_Brain_Activity(k_activity_t *activity)
                             &activity->sub_flag, &activity->sub_name);
                 }
                 continue;
+
+            // A goal line of its own (the user), and what it is at - the
+            // line worked, or waiting - under it, unless something on top
+            // is.
+            case GOAL_CRUSH:
+                if (activity->sub == K_ACT_NONE)
+                {
+                    Purpose(goal, false, &activity->sub, &activity->sub_detail,
+                            &activity->sub_flag, &activity->sub_name);
+                }
+
+                Purpose(goal, false, &activity->kind, &activity->detail, &activity->flag,
+                        &activity->name);
+                return;
 
             default:
                 Purpose(goal, fetching, &activity->kind, &activity->detail, &activity->flag,
