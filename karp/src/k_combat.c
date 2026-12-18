@@ -287,7 +287,8 @@ extern void A_CyberAttack();
 // keeps the player off the more dangerous its kind, and the nearer it is
 // inside that, the harder it pushes. Nearer than its own distance it
 // presses the player: there is no leash, where the fight began moving along
-// as the player backs off, and each way scores ROOM_WEIGHT for each
+// as the player backs off - at DODGE_SPEED, not STRAFE_SPEED (CORNER_*) -
+// and each way scores ROOM_WEIGHT for each
 // KEEP_AWAY it presses more as there is room on along it to back off
 // further, out to ROOM_REACH (cornered, the player slips along the wall and
 // round it, not into the corner). Rockets wanted - or the only gun but the
@@ -545,6 +546,25 @@ extern void A_CyberAttack();
 #define SAW_ALONE 512.0
 #define SAW_GAIN 2.0
 #define LAST_HEALTH 70
+
+// Cornered by a biter (the user: "helpless against a single spectre due to
+// owning just the rocket launcher ... just fist him or run backwards and
+// shoot a rocket"; E4M1 from the save, salt 443: the launcher up, bullets
+// and shells gone, a spectre 50 off, the bot boxed in by a wall, a dead end
+// and a baron, stepping to and fro at a unit a tic till bitten dead).
+// Pressed, the player backs off at DODGE_SPEED (ChooseMove): a demon or a
+// spectre chases at 5 a tic, so where there is room the gap opens at 11 a
+// tic and the rockets fire once it is wide enough. One that bites only
+// (BitesOnly) staying within CORNER_EDGE of its front while it presses the
+// player, CORNER_TICS on end, has it cornered - backing off does not open
+// the gap - and the fist is then the last resort against it as against the
+// weakest (MeleeLast), if no gun held hurts it from there: a demon's and a
+// spectre's pain chance is 180 of 256 (a lost soul's all), so most blows
+// break the bite before it lands. Held CORNER_HOLD after it was last within
+// MELEE_KEEP of the player.
+#define CORNER_EDGE 64.0
+#define CORNER_TICS 18
+#define CORNER_HOLD (2 * TICRATE)
 
 // Rockets (the user: the rocket launcher was a suicide on most levels). The
 // blast reaches BLAST less the larger of the x and y distances, less the
@@ -1925,6 +1945,12 @@ static int wary_tics;
 static int wary_kills;
 static int wary_skip_until;
 static boolean hurry;
+
+// The biter that has the player cornered (CORNER_*), until when; how long
+// one has pressed it within CORNER_EDGE.
+static const mobj_t *cornered_mo;
+static int cornered_until;
+static int corner_tics;
 
 // The line of the crusher the brain sets going or waits for, -1 if none
 // (K_Combat_Crushing); this tic's monsters it kills, by place in the list,
@@ -5460,12 +5486,14 @@ static boolean AmmoLying(void)
 }
 
 // Whether melee is the last resort against the monster (LAST_HEALTH): one
-// of the weakest, and no gun held can hurt it from here.
+// of the weakest, or a biter that has the player cornered (CORNER_*), and
+// no gun held can hurt it from here.
 static boolean MeleeLast(const player_t *player, const k_monster_t *monster)
 {
     int i;
 
-    if (SpawnHealth(monster->type) > LAST_HEALTH)
+    if (SpawnHealth(monster->type) > LAST_HEALTH
+     && !(monster_mobjs[monster - monsters] == cornered_mo && leveltime < cornered_until))
     {
         return false;
     }
@@ -7004,7 +7032,7 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
     int pushers[MAX_PUSHERS];
     int num_pushers = 0;
     boolean found = false;
-    int k, i, s;
+    int k, i, s, slowest;
 
     // No nearer an edge than the player is already, as out of a fight
     // (DodgeWay): on a strip narrower than twice EDGE_MARGIN no way could
@@ -7103,6 +7131,42 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
         }
     }
 
+    // Cornered by a biter (CORNER_*): pressed by it within CORNER_EDGE of its
+    // front, CORNER_TICS on end; held while it stays within MELEE_KEEP.
+    if (presser >= 0 && BitesOnly(monsters[presser].type)
+     && monsters[presser].distance - monsters[presser].radius <= CORNER_EDGE)
+    {
+        if (++corner_tics >= CORNER_TICS)
+        {
+            boolean anew = monster_mobjs[presser] != cornered_mo || leveltime >= cornered_until;
+
+            cornered_mo = monster_mobjs[presser];
+            cornered_until = leveltime + CORNER_HOLD;
+
+            if (anew && MeleeLast(player, &monsters[presser]))
+            {
+                K_Log(K_LOG_COMBAT, K_LOG_INFO, "cornered by the %s, %.0f units off - backing "
+                      "off does not open the gap, and no gun held hurts it from here: the fist",
+                      monsters[presser].name, monsters[presser].distance);
+            }
+        }
+    }
+    else
+    {
+        corner_tics = 0;
+    }
+
+    if (monster_mobjs[round] == cornered_mo && leveltime < cornered_until
+     && target->distance - target->radius <= MELEE_KEEP)
+    {
+        cornered_until = leveltime + CORNER_HOLD;
+    }
+
+    // Pressed, the player backs off at full speed, not at a strafe's
+    // (CORNER_*): at STRAFE_SPEED against a spectre's 5 a tic it hardly got
+    // away.
+    slowest = presser >= 0 ? 1 : 0;
+
     // Pressed in a dead end already: the way out through its mouth, while
     // the player is nearer that than what presses it (DEAD_END_*).
     if (pressed && start_cell >= 0)
@@ -7169,7 +7233,7 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
         double ux = cos(angle), uy = sin(angle);
         k_vec2_t near = { me.x + ux * MOVE_LOOK * 0.5, me.y + uy * MOVE_LOOK * 0.5 };
         k_vec2_t far = { me.x + ux * MOVE_LOOK, me.y + uy * MOVE_LOOK };
-        double score, from_anchor, speed = STRAFE_SPEED, dodge = 0.0, threat = 0.0;
+        double score, from_anchor, speed = speeds[slowest], dodge = 0.0, threat = 0.0;
 
         if (!Steppable(near, floor, hurts, edge) || !Steppable(far, floor, hurts, edge)
          || Trips(me, far))
@@ -7177,13 +7241,13 @@ static void ChooseMove(const player_t *player, int round, boolean standoff)
             continue;
         }
 
-        for (s = 0; threats && s < arrlen(speeds); ++s)
+        for (s = slowest; threats && s < arrlen(speeds); ++s)
         {
             double cost = MoveCost(me, ux * speeds[s], uy * speeds[s], &face, floor, hurts, edge,
                                    NULL);
             double here = -THREAT_WEIGHT * Soaked(cost) - (s > 0 ? SPRINT_COST : 0.0);
 
-            if (s == 0 || here > dodge)
+            if (s == slowest || here > dodge)
             {
                 dodge = here;
                 threat = cost;
@@ -10608,6 +10672,9 @@ void K_Combat_Reset(void)
     hurry = false;
     crushing_line = -1;
     crushed_line = -1;
+    cornered_mo = NULL;
+    cornered_until = 0;
+    corner_tics = 0;
     ducking = false;
     bfg_duck_soon = false;
     bfg_stay_from = NULL;
