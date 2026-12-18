@@ -1654,6 +1654,7 @@ static k_vec2_t target_last;        // where it was then
 static k_vec2_t target_velocity;    // smoothed, units per tic
 static int wanted = -1;             // the weapon wanted, -1 if none
 static int wanted_group;            // how many share in its shot (GroupShot)
+static boolean wanted_pair;         // the other shotgun (PAIR_FAR, PAIR_NEAR)
 static boolean can_hurt;            // some weapon in hand can hurt the target
                                     // (one not weak: from where a fight keeps
                                     // it, it being no hopeless one)
@@ -2687,11 +2688,14 @@ static boolean CanFire(const player_t *player, const weapon_t *weapon)
 }
 
 // Whether its number key brings it up: not the fist with the chainsaw in
-// hand's reach, nor the shotgun once the player has the super shotgun.
+// hand's reach, nor the shotgun once the player has the super shotgun - but
+// with either shotgun in hand, no switch on (PAIR_NEAR).
 static boolean Selectable(const player_t *player, const weapon_t *weapon)
 {
     return !(weapon->weapon == wp_fist && player->weaponowned[wp_chainsaw])
-        && !(weapon->weapon == wp_shotgun && player->weaponowned[wp_supershotgun]);
+        && !(weapon->weapon == wp_shotgun && player->weaponowned[wp_supershotgun]
+             && !((player->readyweapon == wp_shotgun || player->readyweapon == wp_supershotgun)
+                  && player->pendingweapon == wp_nochange));
 }
 
 // Whether a lost soul that could charge at the player is within SOUL_CLEAR of
@@ -5596,6 +5600,29 @@ static boolean OtherGun(const player_t *player, boolean pistol)
 // shot, a demon, a chaingunner (killed at a blow) are as before.
 #define FRY_SHARE 0.5
 
+// The two shotguns (the user, 2026-12-05: "the plain one for far targets and
+// single weak ones, the double for close and tough ones"; till then the plain
+// one was never brought up once the player had the super shotgun). Their key
+// brings up the plain one only from the super shotgun in hand, the super
+// shotgun from anything else (P_PlayerThink): one press either way between
+// them, a switch like any other. They share the shells: the plain one is
+// for the weakest (LAST_HEALTH at spawn or less - the double spends two
+// shells on a zombieman, a shotgun guy or an imp, the plain one mostly one)
+// and for anything PAIR_FAR off or more (a shell of the double, its pellets
+// spread twice as wide, does less than half as much from 400 on); the double
+// for anything tougher within PAIR_NEAR (100 a shell against 70). Where the
+// target will be once the other is up (its run over SWITCH_RAISE, if it
+// closes in); between the two, the one in hand stays - by what a shell does,
+// a cacodemon drifting 250 to 400 off had the two up in turn, three
+// switches in 6 s (MUJDOOM MAP03). Not within SWITCH_WAIT of the last
+// switch, nor while the next shot of the one in hand should kill the target
+// (an imp close is shot with the double in hand all the same); the plain one
+// not with anything tougher awake within PAIR_FAR, the target or not. Between
+// fights, quiet for SNIPE_CALM, the plain one is put away for the double,
+// the one for what comes close unseen (PairSwitch).
+#define PAIR_FAR 512.0
+#define PAIR_NEAR 256.0
+
 static boolean RunningLow(const player_t *player, const weapon_t *weapon)
 {
     return (weapon->weapon == wp_chaingun || weapon->weapon == wp_plasma)
@@ -5784,15 +5811,67 @@ static double Preference(const player_t *player, const weapon_t *weapon,
     return rating;
 }
 
+// The other of the two shotguns, to bring up for the target in place of the
+// one in hand (PAIR_FAR, PAIR_NEAR); NULL if none.
+static const weapon_t *PairOther(const player_t *player, const k_monster_t *monster)
+{
+    const weapon_t *in_hand, *other;
+    double distance = monster->distance;
+    boolean weakest = SpawnHealth(monster->type) <= LAST_HEALTH;
+
+    if (player->pendingweapon != wp_nochange
+     || !player->weaponowned[wp_shotgun] || !player->weaponowned[wp_supershotgun]
+     || (player->readyweapon != wp_shotgun && player->readyweapon != wp_supershotgun))
+    {
+        return NULL;
+    }
+
+    in_hand = WeaponOf(player->readyweapon);
+    other = WeaponOf(player->readyweapon == wp_shotgun ? wp_supershotgun : wp_shotgun);
+
+    if (!CanFire(player, in_hand)
+     || ShotDamage(player, in_hand, monster->distance, monster->radius, monster) >= monster->health
+     || Preference(player, other, monster, false, false) <= 0.0)
+    {
+        return NULL;
+    }
+
+    if (monster->awake && closing)
+    {
+        distance = SDL_max(monster->radius, distance - ChaseSpeed(monster->type) * SWITCH_RAISE);
+    }
+
+    if (other->weapon == wp_shotgun)
+    {
+        int i;
+
+        for (i = 0; i < num_monsters; ++i)
+        {
+            const k_monster_t *near = &monsters[i];
+
+            if (near->awake && SpawnHealth(near->type) > LAST_HEALTH
+             && Kind(near->type)->cost > 0.0 && near->distance < PAIR_FAR && !Crushed(i))
+            {
+                return NULL;
+            }
+        }
+
+        return weakest || distance >= PAIR_FAR ? other : NULL;
+    }
+
+    return !weakest && distance <= PAIR_NEAR ? other : NULL;
+}
+
 static void ChooseWeapon(const player_t *player)
 {
     const k_monster_t *monster;
-    const weapon_t *best = NULL, *current;
+    const weapon_t *best = NULL, *current, *pair;
     double best_rating = 0.0, current_rating;
     boolean pistol_right;
     int i;
 
     wanted = -1;
+    wanted_pair = false;
     can_hurt = false;
     status.weapon = NULL;
     status.sawing = false;
@@ -5868,6 +5947,14 @@ static void ChooseWeapon(const player_t *player)
                     ? SWITCH_TICS : SWITCH_WAIT))))
     {
         current = best;
+    }
+
+    // Between the two shotguns (PAIR_FAR, PAIR_NEAR).
+    if (current != NULL && current->weapon == player->readyweapon
+     && leveltime - last_switch >= SWITCH_WAIT && (pair = PairOther(player, monster)) != NULL)
+    {
+        current = pair;
+        wanted_pair = true;
     }
 
     // A volley on, at the one its next rocket goes at: the rocket launcher,
@@ -11312,6 +11399,25 @@ static void SpareSwitch(const player_t *player, k_command_t *command)
           spare->name);
 }
 
+// Between fights, quiet for SNIPE_CALM, nothing shot at: the plain shotgun
+// put away for the super shotgun (PAIR_NEAR) - their key brings it up.
+static void PairSwitch(const player_t *player, k_command_t *command)
+{
+    if (player->readyweapon != wp_shotgun || player->pendingweapon != wp_nochange
+     || !player->weaponowned[wp_supershotgun] || !CanFire(player, WeaponOf(wp_supershotgun))
+     || battle || leveltime - last_switch < SWITCH_TICS || leveltime - unclear_tic < SNIPE_CALM
+     || K_Nav_GetStatus()->action == K_ACTION_SHOOT)
+    {
+        return;
+    }
+
+    command->change = 1;
+    command->weapon = wp_shotgun;
+    last_switch = leveltime;
+    K_Log(K_LOG_COMBAT, K_LOG_INFO, "putting the shotgun away between fights - bringing up "
+          "the super shotgun");
+}
+
 void K_Combat_Fire(int tic, k_command_t *command)
 {
     const player_t *player = &players[consoleplayer];
@@ -11326,6 +11432,12 @@ void K_Combat_Fire(int tic, k_command_t *command)
      && !command->attack && !command->change)
     {
         SpareSwitch(player, command);
+    }
+
+    if (status.target < 0 && barrel_target < 0 && !status.died && !command->use
+     && !command->attack && !command->change)
+    {
+        PairSwitch(player, command);
     }
 
     // At a gun switch nav has the weapon it needs up; not while fighting,
@@ -11364,6 +11476,15 @@ void K_Combat_Fire(int tic, k_command_t *command)
                 K_Log(K_LOG_COMBAT, K_LOG_INFO, "bringing up the %s for the %s, %.0f units off - "
                       "a group shot, %d of them", WeaponOf(wanted)->name, monster->name,
                       monster->distance, wanted_group);
+            }
+            else if (wanted_pair)
+            {
+                K_Log(K_LOG_COMBAT, K_LOG_INFO, "bringing up the %s for the %s, %.0f units off - %s",
+                      WeaponOf(wanted)->name, monster->name, monster->distance,
+                      wanted == wp_supershotgun ? "a tough one close"
+                      : SpawnHealth(monster->type) <= LAST_HEALTH
+                      ? "one of the weakest, not worth two shells of the super shotgun"
+                      : "too far off for the super shotgun's spread");
             }
             else
             {
