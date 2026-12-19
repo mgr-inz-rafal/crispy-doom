@@ -139,6 +139,18 @@
 #define CLIP_STEP 8.0
 #define CLIP_CLEARANCE 15.0
 
+// So too a leg into a portal at a slant, past the wall beside it, clips
+// that wall in front of the portal (the user, 2026-12-05: crawling through
+// 64-wide corridors with right-angle turns, the bot hit the wall at every
+// corner and had to make up for it; Doom II MAP02, into the notch of the
+// door at line 102 from the corridor beside it, the box pushed into the
+// wall at (1024,1416), from 7 units a tic down to 1-3 for 5 tics). Such a
+// leg goes first to STEP_BEFORE straight out from the portal, if that
+// clears it: the player squares up to the doorway and goes in straight, as
+// people do. Not before a jump's run-up or a teleport line, nor out of a
+// sector a line moves.
+#define STEP_BEFORE 24.0
+
 // The route goes this far past a teleport line, so the player crosses it.
 #define TELEPORT_OVERSHOOT 32.0
 
@@ -992,6 +1004,41 @@ static int StepThrough(const k_path_t *path, int i, k_vec2_t from, k_vec2_t to,
         && !LegClips(*step, to);
 }
 
+// Where to come to in route cell i in front of its portal out, on the way
+// there from `from`, when the leg straight there clips a wall in front of
+// it (STEP_BEFORE); 0 if it does not, or coming to it does not help.
+static int StepBefore(const k_path_t *path, int i, k_vec2_t from, k_vec2_t to,
+                      k_vec2_t *step)
+{
+    const k_portal_t *portal = &graph->portals[path->portals[i]];
+    const k_cell_t *cell = &map->cells[path->cells[i]];
+    double length = Distance(portal->a, portal->b);
+    double nx, ny;
+
+    if (length < 1e-6 || portal->jump >= 0 || K_Graph_Teleport(path->portals[i], path->cells[i]) >= 0
+     || K_Specials_TriggerCount(map->subsectors[cell->subsector].sector) > 0
+     || !LegClips(to, from))
+    {
+        return 0;
+    }
+
+    nx = -(portal->b.y - portal->a.y) / length;
+    ny = (portal->b.x - portal->a.x) / length;
+
+    if ((cell->centroid.x - to.x) * nx + (cell->centroid.y - to.y) * ny < 0.0)
+    {
+        nx = -nx;
+        ny = -ny;
+    }
+
+    step->x = to.x + nx * STEP_BEFORE;
+    step->y = to.y + ny * STEP_BEFORE;
+
+    return K_Map_CellAt(step->x, step->y) == path->cells[i]
+        && K_Graph_Clearance(*step, CLIP_CLEARANCE) >= CLIP_CLEARANCE
+        && !LegClips(from, *step) && !LegClips(*step, from) && !LegClips(*step, to);
+}
+
 // Adds a point; the leg to it is in route cell `cell`, taken as `leg`.
 static void AddPoint(k_path_t *path, k_vec2_t point, int cell, k_leg_t leg)
 {
@@ -1038,6 +1085,11 @@ static void BuildPoints(k_path_t *path)
         }
         else if (walked && StepThrough(path, i, path->points[path->num_points - 1], middle,
                                        &step))
+        {
+            AddPoint(path, step, i, K_LEG_WALK);
+        }
+
+        if (StepBefore(path, i, path->points[path->num_points - 1], middle, &step))
         {
             AddPoint(path, step, i, K_LEG_WALK);
         }
