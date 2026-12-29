@@ -5,7 +5,8 @@
 //	showing Doom all day. Each level's start is saved; a death loads it
 //	again with another salt; intermissions are gone through with fire, text
 //	screens move on by themselves; the end of an episode starts the next
-//	(after the last, the first).
+//	(after the last, the first), or with -karpepisodeend stay, stays on its
+//	end screen.
 //
 //	Plain C types only.
 //
@@ -23,6 +24,10 @@ void K_Demo_Enable(void);
 // -karpdemoload: the slot of the last level start saved, to load at the
 // start; -1 if there is no such save.
 int K_Demo_ResumeSlot(void);
+
+// -karpepisodeend: whether the end screen of an episode (Doom II's after
+// MAP30) stays on, instead of the next episode starting after it.
+void K_Demo_SetStay(int on);
 
 int K_Demo_Enabled(void);
 

@@ -41,6 +41,10 @@ void K_EnableDemo(void);
 // is none, the game then starting as -karpdemo starts it.
 int K_DemoLoadSlot(void);
 
+// -karpepisodeend next|stay: what demo mode does once an episode ends (Doom
+// II: after MAP30) - start the next one, or stay on the end screen.
+void K_EnableEpisodeEnd(void);
+
 // -karpoverlay: the Karp logo and a line saying what the bot is about, over
 // the game (k_overlay.h).
 void K_EnableOverlay(void);

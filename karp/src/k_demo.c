@@ -25,7 +25,10 @@
 //	  its own by itself - the text written out, and TEXT_WAIT more;
 //	- the end of an episode - its last text, then Doom 1's end picture for
 //	  END_WAIT, or Doom II's cast of characters for CAST_WAIT - starts the
-//	  next one the WADs hold, after the last the first again (NextEpisode);
+//	  next one the WADs hold, after the last the first again (NextEpisode).
+//	  With -karpepisodeend stay (the user, 2026-12-29: videos of one
+//	  episode) it is the end of the run: the end picture or the cast stays
+//	  on for as long as the game runs;
 //	- the title screen (a game ended from the menu) starts a new game after
 //	  TITLE_WAIT.
 //
@@ -71,6 +74,7 @@ extern const char *finaletext;      // f_finale.c
 void F_StartCast(void);             // f_finale.c
 
 static boolean enabled;
+static boolean stay;            // no next episode: the end screen stays on
 
 // The save of the level's start: whether there is one for this level, and
 // where; whether the save being loaded is it.
@@ -93,9 +97,11 @@ static int tries_episode;
 static int tries_map;
 
 // The finale: the tics its text takes to be written, as Doom 1 shows it;
-// and whether Doom II's cast of characters has begun.
+// whether Doom II's cast of characters has begun; and whether the end
+// screen staying on has been logged (stay).
 static int text_tics;
 static boolean cast;
+static boolean stay_logged;
 
 // The intermission: the presses of fire made, and one for the command
 // being built (K_Demo_Fire).
@@ -131,6 +137,11 @@ void K_Demo_Enable(void)
     {
         K_Salt_Enable(NewSeed());
     }
+}
+
+void K_Demo_SetStay(int on)
+{
+    stay = on != 0;
 }
 
 int K_Demo_Enabled(void)
@@ -387,6 +398,17 @@ int K_Demo_Fire(void)
     return press;
 }
 
+// The end screen reached and staying on: logged once.
+static void LogStay(void)
+{
+    if (!stay_logged)
+    {
+        stay_logged = true;
+        K_Log(K_LOG_SYS, K_LOG_INFO, "demo: the end of the episode - staying on the end screen "
+              "(-karpepisodeend stay)");
+    }
+}
+
 static void TickFinale(void)
 {
     if (gameaction != ga_nothing)
@@ -409,9 +431,23 @@ static void TickFinale(void)
             cast = true;
             F_StartCast();
         }
+        else if (stay)
+        {
+            if (cast)
+            {
+                LogStay();
+            }
+        }
         else if (state_tics >= text_tics + CAST_WAIT)
         {
             NewGame("the end of the episode, the cast of characters shown", NextEpisode());
+        }
+    }
+    else if (stay)
+    {
+        if (state_tics >= text_tics)
+        {
+            LogStay();
         }
     }
     else if (state_tics >= text_tics + END_WAIT)
@@ -432,6 +468,7 @@ void K_Demo_Tick(void)
         state = (int) gamestate;
         state_tics = 0;
         cast = false;
+        stay_logged = false;
         presses = 0;
         fire = false;
         text_tics = (finaletext != NULL ? (int) strlen(finaletext) * TEXT_SPEED : 0) + TEXT_WAIT;

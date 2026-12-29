@@ -2,7 +2,7 @@
 // DESCRIPTION:
 //	Karp glue: the -autoplay / -karpconsole / -quitonexit / -karpsalt /
 //	-karpexit / -karpattitude / -karpdemo / -karpdemoload / -karpoverlay /
-//	-karpidfa switches, lifecycle and the SDL event filter that gives the console its
+//	-karpidfa / -karpepisodeend switches, lifecycle and the SDL event filter that gives the console its
 //	own events.
 //
 
@@ -177,6 +177,19 @@ void K_EnableDemo(void)
 int K_DemoLoadSlot(void)
 {
     return K_Demo_ResumeSlot();
+}
+
+void K_EnableEpisodeEnd(void)
+{
+    static const char *names[] = { "next", "stay" };
+
+    InitKarp();
+    K_Demo_SetStay(Choice("-karpepisodeend", names, arrlen(names)) == 1);
+
+    if (!K_Demo_Enabled())
+    {
+        K_Log(K_LOG_SYS, K_LOG_WARN, "-karpepisodeend does nothing without -karpdemo");
+    }
 }
 
 void K_EnableOverlay(void)

@@ -2428,6 +2428,20 @@ void D_DoomMain (void)
     }
 
     //!
+    // @arg <choice>
+    // @category game
+    //
+    // [Karp] What demo mode does once an episode ends (Doom II: after
+    // MAP30): next (the default; the next episode starts, after the last the
+    // first) or stay (the end screen stays on).
+    //
+
+    if (M_CheckParm("-karpepisodeend"))
+    {
+        K_EnableEpisodeEnd(); // [Karp]
+    }
+
+    //!
     // @category game
     //
     // [Karp] For showing the bot to an audience: the Karp logo at the top of
