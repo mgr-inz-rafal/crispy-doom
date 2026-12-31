@@ -1587,6 +1587,7 @@ static const kind_t kinds[] =
     { MT_SHADOWS,   "spectre",           2.0,  10.0, false, 256.0 },
     { MT_SKULL,     "lost soul",         2.0,   6.0, false,   0.0 },
     { MT_KEEN,      "Commander Keen",    0.5,   0.0, false,   0.0 },
+    { MT_BOSSBRAIN, "icon of sin",       0.0,   0.0, false,   0.0 },
 };
 
 static const kind_t other_kind = { NUMMOBJTYPES, "monster", 1.0, 10.0, false, 0.0 };
@@ -3519,10 +3520,12 @@ static boolean HeldAt(int index)
 // the route goes on to (OnWay), or one in sight of a hold's spot (HeldAt).
 // One run past (RunPast) only once its blow has hurt the player (Struck):
 // its blows reach over its lines, but the player walking on is gone before
-// they land (a baron's, an imp's, a demon's wound up for 16 tics).
+// they land (a baron's, an imp's, a demon's wound up for 16 tics). And a
+// Commander Keen the level needs dead (MAP32): it hangs there, never awake.
 static boolean FoughtAsAny(int index)
 {
-    return monsters[index].hitscan || comfy || FoughtFar(monsters[index].type) || OnWay(index)
+    return monsters[index].hitscan || (monsters[index].type == MT_KEEN && needed == MT_KEEN) || comfy
+        || FoughtFar(monsters[index].type) || OnWay(index)
         || (RunPast(index) ? Struck(index) : Reaches(index)) || HeldAt(index);
 }
 

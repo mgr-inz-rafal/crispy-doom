@@ -20,6 +20,7 @@
 
 #include "k_combat.h"
 #include "k_graph.h"
+#include "k_icon.h"
 #include "k_specials.h"
 
 static const char *key_names[K_NUM_KEYS] = { "blue", "yellow", "red" };
@@ -990,6 +991,12 @@ static int AddBoss(k_boss_t *bosses, int count, int max, int type, int tag, int 
     return count + 1;
 }
 
+// Whether a Commander Keen hangs in the level (Doom II MAP32).
+static boolean KeensMatter(void)
+{
+    return K_Specials_FindMonsters(MT_KEEN, NULL, 0) > 0;
+}
+
 // A_BossDeath's victory: a floor lowered to the lowest beside it, a door
 // opened fast (E4M6), a floor raised to its texture (MAP07's arachnotrons),
 // or G_ExitLevel. Registered Doom's older rules (any boss on map 8) differ
@@ -1000,6 +1007,18 @@ int K_Specials_Bosses(k_boss_t *bosses, int max)
 
     if (gamemode == commercial)
     {
+        // A_KeenDie, on any map: the door tagged 666 opens.
+        if (KeensMatter())
+        {
+            count = AddBoss(bosses, count, max, MT_KEEN, 666, K_MOVE_CEILING_UP);
+        }
+
+        // A_BrainDie: the level ends.
+        if (K_Icon_Pillar() >= 0)
+        {
+            count = AddBoss(bosses, count, max, MT_BOSSBRAIN, 0, 0);
+        }
+
         if (P_CheckMapTag666())
         {
             count = AddBoss(bosses, count, max, MT_FATSO, 666, K_MOVE_FLOOR_DOWN);

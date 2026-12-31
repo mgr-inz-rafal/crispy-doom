@@ -20,6 +20,7 @@ set(KARP_SOURCE_FILES
     "${KARP_DIR}/src/k_console.cpp"     "${KARP_DIR}/src/k_console.h"
     "${KARP_DIR}/src/k_demo.c"          "${KARP_DIR}/src/k_demo.h"
     "${KARP_DIR}/src/k_graph.c"         "${KARP_DIR}/src/k_graph.h"
+    "${KARP_DIR}/src/k_icon.c"          "${KARP_DIR}/src/k_icon.h"
     "${KARP_DIR}/src/k_items.c"         "${KARP_DIR}/src/k_items.h"
     "${KARP_DIR}/src/k_jump.c"          "${KARP_DIR}/src/k_jump.h"
     "${KARP_DIR}/src/k_log.c"           "${KARP_DIR}/src/k_log.h"

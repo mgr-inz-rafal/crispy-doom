@@ -2417,6 +2417,24 @@ void K_Nav_BuildMoveCommand(int tic, double vx, double vy, const double *aim_ang
     Record(tic, command, &body);
 }
 
+void K_Nav_BuildPlainCommand(int tic, double vx, double vy, const double *aim_angle,
+                             k_command_t *command)
+{
+    body_t body;
+
+    memset(command, 0, sizeof(*command));
+    aim = aim_angle;
+
+    if (!Predict(tic, &body))
+    {
+        return;
+    }
+
+    steer_heading = body.heading;
+    Steer(&body, vx, vy, aim, false, NULL, command);
+    Record(tic, command, &body);
+}
+
 //
 // Doors and lifts
 //

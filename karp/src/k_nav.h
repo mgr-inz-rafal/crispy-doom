@@ -175,6 +175,11 @@ void K_Nav_BuildCommand(int tic, const double *aim, k_command_t *command);
 // nor while running a jump or under a crusher.
 int K_Nav_CanPause(void);
 
+// The command for tic: move at (vx, vy), units a tic, and face aim, kept off
+// nothing - no wall, no ledge.
+void K_Nav_BuildPlainCommand(int tic, double vx, double vy, const double *aim,
+                             k_command_t *command);
+
 // Waiting at a door, lift or switch, walked up to it (not running a jump):
 // pausing there gives the action up, to be begun again when resumed.
 int K_Nav_Waiting(void);

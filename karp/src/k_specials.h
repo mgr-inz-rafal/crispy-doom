@@ -194,7 +194,8 @@ int K_Specials_ExitSector(int sector);
 int K_Specials_SecretSector(int sector);
 
 // The map's bosses, as A_BossDeath has them (Ultimate Doom's rules: each
-// episode's own boss on its map 8, and E4M6; Doom II MAP07), up to max.
+// episode's own boss on its map 8, and E4M6; Doom II MAP07), the Commander
+// Keens (Doom II MAP32) and MAP30's boss brain (k_icon.h), up to max.
 // Returns how many.
 int K_Specials_Bosses(k_boss_t *bosses, int max);
 

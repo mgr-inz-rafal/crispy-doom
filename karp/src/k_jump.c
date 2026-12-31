@@ -117,12 +117,22 @@ static const double ray_angles[] = { 0.0, 25.0, -25.0, 45.0, -45.0 };
 // stairs are not that uncommon"). Nav walks it no faster (k_nav.c).
 #define STEP_THRUST 0.2
 
+// A moat a step deep, too wide to stand across (StripBeyond), with a floor
+// beyond it too high to climb from its bottom, but a step up from the edge:
+// run across, the player is in the air for a tic and steps up on the far
+// side (Doom II MAP32: 24 deep and 43 wide round the Commander Keens and the
+// exit, their floor 24 above the one outside). Looked for this far out, and
+// taken only as a last resort, as a long jump is (K_Jump_AllowHard), so no
+// other route changes.
+#define MOAT_REACH 64.0
+
 // A strip's edge, as StripBeyond finds it.
 enum
 {
     STRIP_NONE,
     STRIP_STRAIGHT,         // a floor straight out from along it
     STRIP_SLANTED,          // only 45 degrees off, or from its ends: a walk only
+    STRIP_MOAT,             // wider, within MOAT_REACH: a run, as a last resort
 };
 
 // A run gives up after this many tics (about 1100 units at full speed).
@@ -927,7 +937,8 @@ static double RunUp(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
 // off a strip's edge (StripBeyond), a walk from the short one (STEP_THRUST);
 // then with a long run-up over steps, if that is longer; then a long jump
 // (k_jump_t.hard), from the longer of the two. Off an edge only a slanted
-// look found a strip from (STRIP_SLANTED), the walk alone.
+// look found a strip from (STRIP_SLANTED), the walk alone; over a moat, the
+// run alone, kept as a long jump.
 static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_sector, int strip)
 {
     double back = RunUp(at, dir, from_floor, from_sector, RUNUP_MAX, false);
@@ -938,6 +949,12 @@ static void TryJump(k_vec2_t at, k_vec2_t dir, double from_floor, int from_secto
     {
         TryStart(Back(at, dir, SDL_min(back, RUNUP_SHORT)), dir, MARGIN_THRUST, false,
                  STEP_THRUST, false);
+        return;
+    }
+
+    if (strip == STRIP_MOAT)
+    {
+        TryStart(Back(at, dir, back), dir, MARGIN_THRUST, false, 1.0, true);
         return;
     }
 
@@ -996,10 +1013,13 @@ static boolean InBox(k_vec2_t p, const k_vec2_t *min, const k_vec2_t *max)
 // that made, Doom II MAP14 had a jump more, a run off a wall's foot 60 units
 // across, found as if sector 155 had moved, and with it the brain planned
 // its first goal another way and went round between two switches for good.
+// Failing both, further out: a moat (STRIP_MOAT), not searched for as if a
+// sector had moved.
 static int StripBeyond(const k_portal_t *portal, k_vec2_t normal, double from_floor,
                        double low)
 {
     static const double slants[] = { 0.0, 0.70710678, -0.70710678 };
+    boolean moat = false;
     int s, d, a;
 
     for (a = 0; a < 3; ++a)
@@ -1011,7 +1031,8 @@ static int StripBeyond(const k_portal_t *portal, k_vec2_t normal, double from_fl
         {
             double t = s * 0.25;
 
-            for (d = 1; d <= 4; ++d)
+            for (d = 1; d * PLAYER_RADIUS * 0.5 <= (as_if < 0 ? MOAT_REACH : PLAYER_RADIUS * 2.0);
+                 ++d)
             {
                 double beyond = d * PLAYER_RADIUS * 0.5;
                 double floor = Floor(SectorAt(portal->a.x + (portal->b.x - portal->a.x) * t
@@ -1021,13 +1042,19 @@ static int StripBeyond(const k_portal_t *portal, k_vec2_t normal, double from_fl
 
                 if (floor > low + MAX_STEP + 0.01 && floor <= from_floor + MAX_STEP + 0.01)
                 {
+                    if (beyond > PLAYER_RADIUS * 2.0)
+                    {
+                        moat = true;
+                        break;
+                    }
+
                     return a == 0 ? STRIP_STRAIGHT : STRIP_SLANTED;
                 }
             }
         }
     }
 
-    return STRIP_NONE;
+    return moat ? STRIP_MOAT : STRIP_NONE;
 }
 
 // Tries the jumps off every edge the floor drops more than 24 across (the

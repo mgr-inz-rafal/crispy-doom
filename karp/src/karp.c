@@ -27,6 +27,7 @@
 #include "k_console.h"
 #include "k_demo.h"
 #include "k_graph.h"
+#include "k_icon.h"
 #include "k_items.h"
 #include "k_log.h"
 #include "k_map.h"
@@ -356,6 +357,7 @@ void K_LevelLoaded(void)
     // sectors.
     K_Map_Build();
     K_Specials_Build();
+    K_Icon_Reset();
     K_Graph_Build();
     K_Area_Build();
     K_Sight_Reset();
@@ -483,6 +485,30 @@ void K_Ticker(void)
     K_Demo_Tick();
 }
 
+static void WriteCommand(ticcmd_t *cmd, const k_command_t *command)
+{
+    cmd->forwardmove = command->forward;
+    cmd->sidemove = command->side;
+    cmd->angleturn = command->turn;
+    cmd->lookfly = 0;
+    cmd->arti = 0;
+    cmd->lookdir = 0;
+
+    // Pause and save still work; anything else the human pressed is dropped.
+    if (!(cmd->buttons & BT_SPECIAL))
+    {
+        cmd->buttons = (command->use ? BT_USE : 0) | (command->attack ? BT_ATTACK : 0);
+
+        if (command->change)
+        {
+            cmd->buttons |= BT_CHANGE | (command->weapon << BT_WEAPONSHIFT);
+        }
+    }
+
+    // Lets the renderer interpolate the turn, as for keyboard turning.
+    localview.ticangleturn = cmd->angleturn;
+}
+
 // Writes only the fields a human's keyboard and mouse would, so the command
 // travels the normal way: the network, every machine's G_Ticker, demos.
 void K_BuildTiccmd(ticcmd_t *cmd, int maketic)
@@ -518,6 +544,14 @@ void K_BuildTiccmd(ticcmd_t *cmd, int maketic)
         return;
     }
 
+    // On MAP30's pillar, shooting the boss brain (k_icon.h).
+    if (K_Icon_Riding())
+    {
+        K_Icon_BuildCommand(maketic, &command);
+        WriteCommand(cmd, &command);
+        return;
+    }
+
     // Nav moves the player, facing the target combat aims at where it can,
     // or, fighting, at the velocity combat wants; combat then fires if the
     // facing is on the target.
@@ -534,24 +568,6 @@ void K_BuildTiccmd(ticcmd_t *cmd, int maketic)
 
     K_Combat_Fire(maketic, &command);
 
-    cmd->forwardmove = command.forward;
-    cmd->sidemove = command.side;
-    cmd->angleturn = command.turn;
-    cmd->lookfly = 0;
-    cmd->arti = 0;
-    cmd->lookdir = 0;
-
-    // Pause and save still work; anything else the human pressed is dropped.
-    if (!(cmd->buttons & BT_SPECIAL))
-    {
-        cmd->buttons = (command.use ? BT_USE : 0) | (command.attack ? BT_ATTACK : 0);
-
-        if (command.change)
-        {
-            cmd->buttons |= BT_CHANGE | (command.weapon << BT_WEAPONSHIFT);
-        }
-    }
-
-    // Lets the renderer interpolate the turn, as for keyboard turning.
-    localview.ticangleturn = cmd->angleturn;
+    WriteCommand(cmd, &command);
 }
+

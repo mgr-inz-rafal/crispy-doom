@@ -1002,6 +1002,11 @@ void K_Items_Tick(void)
         const char *name;
         k_itemkind_t kind;
 
+        // None alive yet, but the boss brain spits them out (Doom II MAP30:
+        // the bot left the start room's weapons lying).
+        fights |= thinker->function.acp1 == (actionf_p1) P_MobjThinker
+               && mo->type == MT_BOSSBRAIN && mo->health > 0;
+
         if (thinker->function.acp1 == (actionf_p1) P_MobjThinker && (mo->flags & MF_SPECIAL)
          && Describe(mo->sprite, &name, &kind))
         {

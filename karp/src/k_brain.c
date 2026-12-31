@@ -44,6 +44,7 @@
 #include "k_brain.h"
 #include "k_combat.h"
 #include "k_condition.h"
+#include "k_icon.h"
 #include "k_items.h"
 #include "k_jump.h"
 #include "k_log.h"
@@ -2105,6 +2106,21 @@ static int Candidates(const goal_t *goal, candidate_t *out, int max)
             {
                 k_vec2_t at[MAX_CANDIDATES];
 
+                // MAP30: from the pillar, once raised (k_icon.h).
+                if (goal->param == MT_BOSSBRAIN)
+                {
+                    if (K_Icon_Raised() && players[consoleplayer].weaponowned[wp_missile]
+                     && K_Icon_Spot(&out[0].at, &out[0].aim))
+                    {
+                        out[0].kind = K_GOAL_POINT;
+                        out[0].line = -1;
+                        M_StringCopy(out[0].what, "pillar it is shot from", sizeof(out[0].what));
+                        count = 1;
+                    }
+
+                    break;
+                }
+
                 if (FiresFrom(goal) && (count = FireSpots(goal->param, out, max)) > 0)
                 {
                     break;
@@ -3407,6 +3423,21 @@ static void PlanGoal(goal_t *goal)
     num_reasons = 0;
     goal->waiting = K_WAITING_NONE;
 
+    // MAP30: the pillar raised first (k_icon.h).
+    if (goal->type == GOAL_KILL && goal->param == MT_BOSSBRAIN && !K_Icon_Raised()
+     && Allowed(GOAL_TRIGGER, K_Icon_Pillar()))
+    {
+        goal_t *fix;
+        char fix_name[64];
+
+        M_StringCopy(goal->note, "the pillar it is shot from is too low", sizeof(goal->note));
+        fix = Push(GOAL_TRIGGER, K_Icon_Pillar());
+        fix->want = K_MOVE_FLOOR_UP;
+        GoalName(fix, fix_name, sizeof(fix_name));
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s: %s - added %s", name, goal->note, fix_name);
+        return;
+    }
+
     // No spot sees the boss now: the boss itself, until it moves.
     if (FiresFrom(goal) && count > 0 && !IsSpot(&candidates[0]))
     {
@@ -3421,6 +3452,7 @@ static void PlanGoal(goal_t *goal)
              : goal->type == GOAL_BARREL ? "no safe spot to shoot it from"
              : goal->type == GOAL_TELEFRAG ? "no way through the teleporter now"
              : goal->type == GOAL_CRUSH && !goal->used ? "its line works no more"
+             : goal->type == GOAL_KILL && goal->param == MT_BOSSBRAIN ? "no rocket launcher"
              : "no way there");
 
     for (i = 0; i < count; ++i)
@@ -4161,6 +4193,48 @@ static boolean UpdateExitFloor(goal_t *goal)
     return true;
 }
 
+// MAP30, on the pillar: k_icon.c rides it and shoots the boss brain, until
+// it is dead (K_Specials_BossEnding), or the player is off the pillar or out
+// of rockets, or ICON_MOST is over: then planned again. Nothing else is
+// looked at meanwhile: the monsters keep coming, and only this ends it.
+// Returns true while it handles the goal.
+#define ICON_MOST (90 * TICRATE)
+
+static boolean UpdateIcon(goal_t *goal)
+{
+    const player_t *player = &players[consoleplayer];
+    const char *over;
+
+    if (goal->type != GOAL_KILL || goal->param != MT_BOSSBRAIN || !goal->shooting)
+    {
+        return false;
+    }
+
+    over = !K_Icon_Aboard() ? "off the pillar"
+         : player->ammo[am_misl] <= 0 || !player->weaponowned[wp_missile] ? "no rockets left"
+         : ++goal->quiet > ICON_MOST ? "taking too long" : NULL;
+
+    if (over != NULL)
+    {
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "KILL THE ICON OF SIN: %s - again", over);
+        K_Icon_Ride(false);
+        goal->planned = false;
+        goal->shooting = false;
+        K_Nav_Clear();
+        return true;
+    }
+
+    if (!K_Icon_Riding())
+    {
+        K_Log(K_LOG_BRAIN, K_LOG_INFO, "KILL THE ICON OF SIN: on the pillar, %d rockets - riding "
+              "it up and down, a rocket each way", player->ammo[am_misl]);
+        K_Icon_Ride(true);
+        K_Combat_Escape(NULL);
+    }
+
+    return true;
+}
+
 // The monster of the kind gone for has moved KILL_DRIFT from where it stood
 // then (looked at every KILL_LOOK_TICS, not in a fight): planned again - a
 // firing spot too, the boss itself gone for no more (FIRE_RINGS); so is a
@@ -4175,7 +4249,8 @@ static boolean UpdateKill(goal_t *goal)
     double nearest = -1.0;
     int count, i;
 
-    if (++goal->wait < KILL_LOOK_TICS || K_Combat_GetStatus()->battle)
+    if (goal->param == MT_BOSSBRAIN || ++goal->wait < KILL_LOOK_TICS
+     || K_Combat_GetStatus()->battle)
     {
         return false;
     }
@@ -6624,6 +6699,29 @@ static void UpdateFloorsAhead(void)
     item_check_tic = 0;
 }
 
+// Whether the boss brain of MAP30 is gone for (k_icon.h): the monsters keep
+// coming until it is dead, so no fight on the way is worth stopping for -
+// but while the pillar rises, with nothing else to do.
+static boolean HurryToIcon(void)
+{
+    int i;
+
+    if (depth > 0 && goals[depth - 1].type == GOAL_TRIGGER && goals[depth - 1].moving)
+    {
+        return false;
+    }
+
+    for (i = 0; i < depth; ++i)
+    {
+        if (goals[i].type == GOAL_KILL && goals[i].param == MT_BOSSBRAIN)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Fleeing, and dashes: while the goal on top is an item worth
 // breaking a fight off for (k_items.h: urgent) - health when LOW or
 // CRITICAL, and ammo when ammo is LOW or firepower CRITICAL, wherever it is
@@ -6671,7 +6769,8 @@ static void UpdateEscape(void)
     {
         dashing = -1;
         run_waited = -1;
-        K_Combat_Escape(NULL);
+        K_Combat_Escape(HurryToIcon() ? "more monsters come till the icon of sin is dead"
+                                      : NULL);
         return;
     }
 
@@ -8142,6 +8241,11 @@ void K_Brain_Tick(void)
     health_ring[leveltime % FALL_TICS] = (int) K_Map_PlayerHealth();
     TrackArrival();
 
+    if (depth == 0 || !goals[depth - 1].shooting)
+    {
+        K_Icon_Ride(false);
+    }
+
     if (K_Specials_BossEnding())
     {
         StayForBossEnding();
@@ -8224,7 +8328,7 @@ void K_Brain_Tick(void)
         return;
     }
 
-    if (goal->type == GOAL_CRUSH && UpdateCrush(goal))
+    if ((goal->type == GOAL_CRUSH && UpdateCrush(goal)) || UpdateIcon(goal))
     {
         return;
     }
