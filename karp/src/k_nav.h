@@ -128,6 +128,16 @@ int K_Nav_ShotSpot(int line, double *x, double *y);
 // line.
 int K_Nav_SetLineGoal(int line, k_goalkind_t kind, double x, double y);
 
+// The route K_Nav_SetLineGoal would take from start in cell to `at`, for a
+// goal of that kind: to the point past a walk-over line, or, where the way
+// there goes round it, up to the point before it first (*before, and
+// non-zero returned). So planned, a line that cannot be got to is not taken
+// for one that can (Doom II MAP09: a drop beside line 164 leads to its far
+// side, 48 below; the near side was out of reach, "2 of 2 reachable", and the
+// goal failed as it was set off for, 51 times).
+int K_Nav_FindWay(k_path_t *way, k_vec2_t start, int cell, k_vec2_t at, k_goalkind_t kind,
+                  int line, k_vec2_t *before);
+
 // Drops the goal: the player stands still (e.g. while a door it opened
 // with a switch rises).
 void K_Nav_Clear(void);

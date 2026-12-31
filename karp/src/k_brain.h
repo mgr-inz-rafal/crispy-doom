@@ -163,6 +163,11 @@ void K_Brain_Activity(k_activity_t *activity);
 // anything has a way.
 int K_Brain_IdleTics(void);
 
+// How long the player has gone about with nothing gained - no kill, no item,
+// no new area, no sector moved to where it had not been - in tics, out of
+// fights and waits (k_demo.c: a loop nothing gets it out of).
+int K_Brain_FruitlessTics(void);
+
 // The goal stack, for the console: index 0 is the top, the one worked on.
 int K_Brain_GoalCount(void);
 void K_Brain_GoalText(int index, char *buf, int buf_len);

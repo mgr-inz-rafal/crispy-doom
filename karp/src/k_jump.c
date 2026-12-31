@@ -135,6 +135,14 @@ enum
     STRIP_MOAT,             // wider, within MOAT_REACH: a run, as a last resort
 };
 
+// A jump missed JUMP_MISSES times in a row is left out of every path for
+// JUMP_BAR, twice that the next time, and so on up to JUMP_BAR_MOST (Doom II
+// MAP21: one missed 4300 times in 6 minutes). As many as that, since a jump
+// with little to spare is made in the end (MUJDOOM MAP02: after 5 misses).
+#define JUMP_MISSES 6
+#define JUMP_BAR (30 * TICRATE)
+#define JUMP_BAR_MOST (240 * TICRATE)
+
 // A run gives up after this many tics (about 1100 units at full speed).
 #define MAX_TICS 70
 
@@ -876,6 +884,9 @@ static boolean TryStart(k_vec2_t start, k_vec2_t dir, double margin, boolean rec
     jump->margin = margin;
     jump->thrust = thrust;
     jump->hard = hard;
+    jump->misses = 0;
+    jump->bars = 0;
+    jump->barred_until = 0;
     return true;
 }
 
@@ -1378,7 +1389,30 @@ int K_Jump_HardCount(void)
 
 int K_Jump_Usable(int jump)
 {
-    return !jumps[jump].hard || hard_allowed;
+    return (!jumps[jump].hard || hard_allowed) && leveltime >= jumps[jump].barred_until;
+}
+
+int K_Jump_Missed(int jump)
+{
+    k_jump_t *j = &jumps[jump];
+    int tics;
+
+    if (++j->misses < JUMP_MISSES)
+    {
+        return 0;
+    }
+
+    tics = SDL_min(JUMP_BAR << SDL_min(j->bars, 3), JUMP_BAR_MOST);
+    j->misses = 0;
+    ++j->bars;
+    j->barred_until = leveltime + tics;
+    return tics;
+}
+
+void K_Jump_Landed(int jump)
+{
+    jumps[jump].misses = 0;
+    jumps[jump].bars = 0;
 }
 
 const k_jump_t *K_Jump_Get(int jump)

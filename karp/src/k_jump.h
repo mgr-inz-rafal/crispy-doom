@@ -47,6 +47,9 @@ typedef struct
                             // than the player (nav walks it no faster)
     int hard;               // a long jump: lands at full thrust only, no
                             // margin; a last resort (K_Jump_AllowHard)
+    int misses;             // missed in a row (K_Jump_Missed)
+    int bars;               // times left out for that, and until when
+    int barred_until;
 } k_jump_t;
 
 // Called by the graph build, once the line grid and the portals are there,
@@ -86,8 +89,14 @@ int K_Jump_HardAllowed(void);
 int K_Jump_HardCount(void);
 
 // Whether a path may take the jump: any but a long one, and those once
-// allowed.
+// allowed; none missed again and again lately (K_Jump_Missed).
 int K_Jump_Usable(int jump);
+
+// The jump was run and missed, or landed. Missed JUMP_MISSES times in a row,
+// no path takes it for a while, longer each time: another jump or way does,
+// or something else is done first. Returns how long, in tics, 0 if not yet.
+int K_Jump_Missed(int jump);
+void K_Jump_Landed(int jump);
 
 // Whether the jump works now, with its margin of thrust: heights move
 // (lifts, floors), and a solid thing can stand in the way. Judged once a

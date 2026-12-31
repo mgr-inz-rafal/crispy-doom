@@ -1027,16 +1027,20 @@ static boolean StopsForJump(int k)
 }
 
 // The jump the leg from waypoint k runs, or NULL.
-static const k_jump_t *LegJump(int k)
+static int LegJumpIndex(int k)
 {
-    int jump;
-
     if (k < 0 || k >= path.num_points - 1 || path.legs[k] != K_LEG_JUMP || path.leg_cells[k] < 1)
     {
-        return NULL;
+        return -1;
     }
 
-    jump = K_Graph_Get()->portals[path.portals[path.leg_cells[k] - 1]].jump;
+    return K_Graph_Get()->portals[path.portals[path.leg_cells[k] - 1]].jump;
+}
+
+static const k_jump_t *LegJump(int k)
+{
+    int jump = LegJumpIndex(k);
+
     return jump >= 0 ? K_Jump_Get(jump) : NULL;
 }
 
@@ -3743,7 +3747,10 @@ static boolean CornerReplan(k_vec2_t at, int cell, char *why, size_t size)
 // corner after the landing was cut, straight over the nukage). On the
 // ground more than a step below the floor it lands on, it is down in the
 // gap: it missed. A step at a walk starts lower than that, up crates one at
-// a time (k_jump.h: thrust): missed once below the floor it starts on.
+// a time (k_jump.h: thrust): missed once below the floor it starts on. So
+// can a long run-up, over steps: short of the edge, only more than a step
+// below its start is a miss (MAP21: a run-up from 48 below the landing, taken
+// for a miss on its first step, 11 times a second).
 static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
 {
     int cell = pose->cell;
@@ -3758,8 +3765,23 @@ static boolean Progress(k_vec2_t at, const k_pose_t *pose, boolean teleported)
         double low = jump != NULL && jump->thrust < 1.0 ? jump->from_floor - 1.0
                                                        : landing - MAX_CLIMB;
 
+        if (jump != NULL && jump->thrust >= 1.0
+         && (at.x - jump->edge.x) * jump->dir.x + (at.y - jump->edge.y) * jump->dir.y < 0.0)
+        {
+            low = SDL_min(low, CellFloor(jump->from_cell) - MAX_CLIMB);
+        }
+
         if (pose->onground && pose->floor < low)
         {
+            int index = LegJumpIndex(status.target - 1);
+            int barred = index >= 0 ? K_Jump_Missed(index) : 0;
+
+            if (barred > 0)
+            {
+                K_Log(K_LOG_NAV, K_LOG_WARN, "LOOP: the jump to (%.0f,%.0f) missed again and "
+                      "again - no way for %d s", jump->land.x, jump->land.y, barred / TICRATE);
+            }
+
             M_snprintf(why, sizeof(why), "missed the jump: down at (%.0f,%.0f), %.0f below",
                        at.x, at.y, landing - pose->floor);
             return Replan(at, why);
@@ -3928,6 +3950,13 @@ static void TrackJump(const k_pose_t *pose, k_vec2_t at)
 
                 if (OnJump(status.target))
                 {
+                    int index = LegJumpIndex(status.target - 1);
+
+                    if (index >= 0)
+                    {
+                        K_Jump_Landed(index);
+                    }
+
                     ++status.target;
                 }
 
@@ -4858,15 +4887,15 @@ void K_Nav_Reset(void)
     }
 }
 
-// Whether the route crosses the line.
-static boolean RouteCrosses(int line)
+// Whether a route crosses the line.
+static boolean RouteCrosses(const k_path_t *way, int line)
 {
     const k_graph_t *graph = K_Graph_Get();
     int i;
 
-    for (i = 0; i < path.num_cells - 1; ++i)
+    for (i = 0; i < way->num_cells - 1; ++i)
     {
-        if (graph->portals[path.portals[i]].line == line)
+        if (graph->portals[way->portals[i]].line == line)
         {
             return true;
         }
@@ -4889,10 +4918,43 @@ static k_vec2_t Mirror(int line_index, k_vec2_t point)
     return result;
 }
 
+int K_Nav_FindWay(k_path_t *way, k_vec2_t start, int cell, k_vec2_t at, k_goalkind_t kind,
+                  int line, k_vec2_t *before)
+{
+    k_vec2_t mirror;
+
+    K_Path_Find(way, start, cell, at);
+
+    // A walk-over line works only if the player crosses it, but the route
+    // to the point past it can go round its end (Doom II MAP05). Then walk
+    // up to the point before it first.
+    if (kind != K_GOAL_CROSS_LINE || line < 0 || way->result != K_PATH_FOUND
+     || RouteCrosses(way, line))
+    {
+        return 0;
+    }
+
+    mirror = Mirror(line, at);
+
+    if (K_Map_CellAt(mirror.x, mirror.y) < 0)
+    {
+        return 0;
+    }
+
+    K_Path_Find(way, start, cell, mirror);
+
+    if (before != NULL)
+    {
+        *before = mirror;
+    }
+
+    return 1;
+}
+
 static int StartGoal(double x, double y, k_goalkind_t kind, int line)
 {
     char text[K_LOG_LINE_LEN];
-    k_vec2_t start;
+    k_vec2_t start, before;
     k_pose_t player;
 
     if (!K_Map_GetPlayer(&player))
@@ -4911,24 +4973,13 @@ static int StartGoal(double x, double y, k_goalkind_t kind, int line)
     cross_first = false;
     stray_teleports = 0;
 
-    K_Path_Find(&path, start, player.cell, goal);
-
-    // A walk-over line works only if the player crosses it, but the route
-    // to the point past it can go round its end (Doom II MAP05). Then walk
-    // up to the point before it first.
-    if (kind == K_GOAL_CROSS_LINE && path.result == K_PATH_FOUND && !RouteCrosses(line))
+    if (K_Nav_FindWay(&path, start, player.cell, goal, kind, line, &before))
     {
-        k_vec2_t before = Mirror(line, goal);
-
-        if (K_Map_CellAt(before.x, before.y) >= 0)
-        {
-            K_Log(K_LOG_NAV, K_LOG_INFO, "the way past line %d goes round it - "
-                  "walking up to it first", line);
-            cross_first = true;
-            cross_to = goal;
-            goal = before;
-            K_Path_Find(&path, start, player.cell, goal);
-        }
+        K_Log(K_LOG_NAV, K_LOG_INFO, "the way past line %d goes round it - "
+              "walking up to it first", line);
+        cross_first = true;
+        cross_to = goal;
+        goal = before;
     }
 
     have_goal = true;

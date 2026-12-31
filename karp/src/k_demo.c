@@ -12,7 +12,9 @@
 //	  way to the exit, nothing else to do, for TRAPPED_MOST (the user,
 //	  MUJDOOM MAP02: shut in below a lift whose one switch there works once)
 //	  - "TRAPPED FOR GOOD" on the overlay for the last TRAPPED_WARN of it
-//	  (K_Demo_Trapped; the user: shown 10 to 15 s before). With no save of
+//	  (K_Demo_Trapped; the user: shown 10 to 15 s before); and the bot going
+//	  round with nothing gained for FRUITLESS_MOST, no way out of the loop
+//	  the brain tried having worked (K_Brain_FruitlessTics). With no save of
 //	  this level (lost, or the bot died at once), it starts again from
 //	  scratch. Tried
 //	  for ever, never skipped (the user: a level no salt clears is one Karp
@@ -60,6 +62,7 @@
 #define LEVEL_MOST (15 * 60 * TICRATE)
 #define TRAPPED_MOST (2 * 60 * TICRATE)
 #define TRAPPED_WARN (15 * TICRATE)
+#define FRUITLESS_MOST (5 * 60 * TICRATE)
 #define INTERMISSION_PRESS TICRATE
 #define INTERMISSION_WAIT (5 * TICRATE)
 #define INTERMISSION_MOST (30 * TICRATE)
@@ -339,6 +342,14 @@ static void TickLevel(void)
                   "again in %d s", (TRAPPED_MOST - TRAPPED_WARN) / TICRATE, TRAPPED_WARN / TICRATE);
             trapped_warned = true;
         }
+    }
+    else if (K_Brain_FruitlessTics() >= FRUITLESS_MOST)
+    {
+        char why[64];
+
+        M_snprintf(why, sizeof(why), "nothing gained for %d minutes",
+                   FRUITLESS_MOST / (60 * TICRATE));
+        Retry(why);
     }
     else if (leveltime >= LEVEL_MOST)
     {

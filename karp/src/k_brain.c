@@ -650,6 +650,36 @@ static const double fire_rings[] = { 512.0, 576.0, 640.0 };
 #define WANDER_MOST 1024.0
 #define WANDER_TRIES 32
 
+// Going round in a slow loop, laps of seconds or minutes (the user: "if a bot
+// detects a loop, it changes some goal semi randomly, or drops a goal"; Doom
+// II MAP20: a soulsphere gone for, dropped as guarded, a switch behind the
+// same boss gone for, a fall back from it, 5 times round; MAP21: a jump
+// missed 4300 times in 6 minutes, the goal never planned again). What counts
+// is whether anything is gained (Gained): a kill, an item or key picked up, a
+// secret, an area not visited before, a place looked into, a barrel gone, a
+// sector moved to a height it had not been at. There is only so much of each
+// in a level, so a loop, whatever it is made of, is found in the end. It is
+// one once a choice (a goal and its line) has come up LAPS times with nothing
+// gained, LAP_GAP apart at least - a fight planned back from is no lap - and
+// LAPS_TICS after the first; or with nothing gained for STALL_TICS out of
+// fights, rests and waits for a way, whatever the goals. Then something in it
+// is left for a while (Leave), picked at random (salt): one of the detours
+// that keep coming up, a fall back included (FALL_OFF); with none, one of the
+// lines, sectors and barrels worked, so that another way is looked for.
+// Still nothing gained WANDER_BREAKS loops on, the player also wanders off,
+// and plans again from there. Nothing is left for good: each comes back as
+// any goal that failed does (FAIL_TICS), and all at once when the world
+// changes - a key in hand, a sector where it had not been.
+#define LAPS 4
+#define LAP_GAP (3 * TICRATE)
+#define LAPS_TICS (20 * TICRATE)
+#define MAX_LAPS 48
+#define STALL_TICS (60 * TICRATE)
+#define STALL_FORCE (10 * TICRATE)
+#define FALL_OFF (60 * TICRATE)
+#define WANDER_BREAKS 2
+#define ANY_FALLBACK -2
+
 // Exploring (-karpattitude explorer; the user: a natural exploration while
 // the bot runs through the level, the sweep before the exit for the rest):
 // places off the way are gone to as items are (ConsiderItems), a detour on
@@ -867,8 +897,27 @@ typedef struct
     int since;              // when it failed last
     int until;              // when it may go on the stack again
     boolean no_way;         // a trigger with no way to its lines (SameLines)
+    boolean looped;         // left to get out of a loop (Leave)
     char text[K_LOG_LINE_LEN];
 } failed_t;
+
+// A choice made since something was last gained (LAPS).
+typedef struct
+{
+    goal_type_t type;
+    int param;              // ANY_FALLBACK for a fall back
+    int line;               // -1 if none
+    int laps;
+    int first, last;        // when it was first, and last, counted
+    char name[64];
+} lap_t;
+
+// The heights a sector has been worked to: to others, something is gained.
+typedef struct
+{
+    boolean known;
+    double floor_min, floor_max, ceiling_min, ceiling_max;
+} moved_t;
 
 static goal_t goals[MAX_GOALS];
 static int depth;           // goals[depth - 1] is worked on
@@ -876,6 +925,14 @@ static failed_t failed[MAX_FAILED];
 static int num_failed;
 static boolean idling;      // GO TO EXIT waits with no way, nothing to do
 static int idle_since;      // since when (K_Brain_IdleTics)
+static lap_t laps[MAX_LAPS];
+static int num_laps;
+static moved_t *moved;      // per sector
+static int stall;           // tics with nothing gained (STALL_TICS), begun
+static int fruitless;       // again after a break; and not (K_Brain_FruitlessTics)
+static int breaks;          // loops broken since the world last changed
+static int gains_seen;      // the player's kills, items and secrets, the keys
+static int areas_seen;      // in hand, and the areas visited, as last counted
 static boolean exit_wanted; // GO TO EXIT goes on an empty list
 static k_exitchoice_t exit_choice;  // -karpexit
 static boolean explorer;            // -karpattitude explorer
@@ -1306,6 +1363,73 @@ static void Pop(void)
     K_Nav_Clear();
 }
 
+// Something gained: no loop so far (LAPS). The world changed for good, what
+// was left to get out of a loop may work now.
+static void Gained(boolean world)
+{
+    int i;
+
+    num_laps = 0;
+    stall = 0;
+    fruitless = 0;
+
+    if (!world)
+    {
+        return;
+    }
+
+    breaks = 0;
+
+    for (i = 0; i < num_failed; ++i)
+    {
+        if (failed[i].looped)
+        {
+            failed[i].looped = false;
+            failed[i].until = leveltime;
+        }
+    }
+}
+
+// A sector worked: something gained if it stands where it has not yet - a
+// lift lowered the first time, a stair raised a step more, not the lift's
+// next ride, nor wherever it is caught on it. The way it stood before counts
+// as been at.
+static void SectorWorked(const goal_t *goal)
+{
+    moved_t *m;
+    double floor, ceiling;
+
+    if (moved == NULL)
+    {
+        return;
+    }
+
+    m = &moved[goal->param];
+    K_Map_SectorHeights(goal->param, &floor, &ceiling);
+
+    if (!m->known)
+    {
+        m->known = true;
+        m->floor_min = m->floor_max = goal->floor;
+        m->ceiling_min = m->ceiling_max = goal->ceiling;
+        Gained(true);
+    }
+    else if (K_Graph_SectorBusy(goal->param))
+    {
+        return;
+    }
+    else if (floor < m->floor_min || floor > m->floor_max || ceiling < m->ceiling_min
+          || ceiling > m->ceiling_max)
+    {
+        Gained(true);
+    }
+
+    m->floor_min = SDL_min(m->floor_min, floor);
+    m->floor_max = SDL_max(m->floor_max, floor);
+    m->ceiling_min = SDL_min(m->ceiling_min, ceiling);
+    m->ceiling_max = SDL_max(m->ceiling_max, ceiling);
+}
+
 static void DoneGoal(const char *how)
 {
     const goal_t *goal = &goals[depth - 1];
@@ -1313,6 +1437,19 @@ static void DoneGoal(const char *how)
 
     GoalName(goal, name, sizeof(name));
     K_Log(K_LOG_BRAIN, K_LOG_INFO, "%s done - %s", name, how);
+
+    if (goal->type == GOAL_TRIGGER && goal->planned)
+    {
+        SectorWorked(goal);
+    }
+    else if (goal->type == GOAL_KEY || goal->type == GOAL_BARREL)
+    {
+        Gained(true);
+    }
+    else if (goal->type == GOAL_PLACE)
+    {
+        Gained(false);
+    }
 
     // Something reached in the sweep before the exit (EXPLORE_STALL).
     if (goal->type == GOAL_ITEM || goal->type == GOAL_PLACE)
@@ -1343,31 +1480,12 @@ static void SetPlaceAside(int p)
     places[p].skip = leveltime + PLACE_SKIP;
 }
 
-// Not pushed again for a while: FAIL_TICS, doubled each time it fails
-// again, up to MAX_FAIL_TICS. Never GO TO EXIT (PlanGoal waits instead). A
-// place is set aside instead (PLACE_SKIP). A trigger with no way to any of
-// its lines (no_way) fails with every sector the same lines move, in one
-// entry (SameLines): Doom II MAP14, the bot lowered lift 238 for the way to
-// the red key on through a row of six pillars, all lowered by switch 1500
-// behind the red door; each failed in turn, the lift back up meanwhile, and
-// lowered again for the next.
-static void FailGoalAs(const char *why, boolean no_way)
+// Keeps a goal off the stack for a while (FailGoalAs): its entry, and for how
+// long in *tics.
+static failed_t *KeepOffStack(goal_type_t type, int param, boolean no_way, int *tics)
 {
-    goal_t *goal = &goals[depth - 1];
-    failed_t *entry = no_way ? NoWayEntry(goal->param) : FailedEntry(goal->type, goal->param);
-    char name[64], more[48] = "";
-    int tics, i, k;
-
-    if (goal->type == GOAL_PLACE)
-    {
-        SetPlaceAside(goal->param);
-        GoalName(goal, name, sizeof(name));
-        K_Log(K_LOG_BRAIN, K_LOG_WARN, "%s failed - %s; %s", name, why,
-              places[goal->param].tries < PLACE_TRIES ? "set aside for a while"
-                                                      : "given up for the level");
-        Pop();
-        return;
-    }
+    failed_t *entry = no_way ? NoWayEntry(param) : FailedEntry(type, param);
+    int i;
 
     // A new entry; when the list is full, in place of the one due first.
     if (entry == NULL && num_failed < MAX_FAILED)
@@ -1388,14 +1506,44 @@ static void FailGoalAs(const char *why, boolean no_way)
         entry->count = 0;
     }
 
-    entry->type = goal->type;
-    entry->param = goal->param;
+    entry->type = type;
+    entry->param = param;
     entry->no_way = no_way;
-    tics = FAIL_TICS << SDL_min(entry->count, 3);
-    tics = SDL_min(tics, MAX_FAIL_TICS);
+    entry->looped = false;
+    *tics = SDL_min(FAIL_TICS << SDL_min(entry->count, 3), MAX_FAIL_TICS);
     entry->since = leveltime;
-    entry->until = leveltime + tics;
+    entry->until = leveltime + *tics;
     ++entry->count;
+    return entry;
+}
+
+// Not pushed again for a while: FAIL_TICS, doubled each time it fails
+// again, up to MAX_FAIL_TICS. Never GO TO EXIT (PlanGoal waits instead). A
+// place is set aside instead (PLACE_SKIP). A trigger with no way to any of
+// its lines (no_way) fails with every sector the same lines move, in one
+// entry (SameLines): Doom II MAP14, the bot lowered lift 238 for the way to
+// the red key on through a row of six pillars, all lowered by switch 1500
+// behind the red door; each failed in turn, the lift back up meanwhile, and
+// lowered again for the next.
+static void FailGoalAs(const char *why, boolean no_way)
+{
+    goal_t *goal = &goals[depth - 1];
+    failed_t *entry;
+    char name[64], more[48] = "";
+    int tics, i, k;
+
+    if (goal->type == GOAL_PLACE)
+    {
+        SetPlaceAside(goal->param);
+        GoalName(goal, name, sizeof(name));
+        K_Log(K_LOG_BRAIN, K_LOG_WARN, "%s failed - %s; %s", name, why,
+              places[goal->param].tries < PLACE_TRIES ? "set aside for a while"
+                                                      : "given up for the level");
+        Pop();
+        return;
+    }
+
+    entry = KeepOffStack(goal->type, goal->param, no_way, &tics);
 
     for (i = 0, k = 0; no_way && i < numsectors; ++i)
     {
@@ -2920,11 +3068,73 @@ static void CountKeys(k_vec2_t from)
 // Planning
 //
 
+// A detour, left without a way on lost; a fix, left for another way.
+static boolean Detours(goal_type_t type)
+{
+    return type == GOAL_ITEM || type == GOAL_PLACE || type == GOAL_TELEFRAG
+        || type == GOAL_CRUSH || type == GOAL_GOTO;
+}
+
+static boolean Fixes(goal_type_t type)
+{
+    return type == GOAL_TRIGGER || type == GOAL_BARREL;
+}
+
+// Counts a goal as chosen once more since something was gained (LAPS).
+static void CountLap(const goal_t *goal, int line)
+{
+    int param = goal->fallback ? ANY_FALLBACK : goal->param;
+    lap_t *lap;
+    int i;
+
+    // The user's click, and a wander, are left alone; so is a boss, that has
+    // to die, and is fought from one spot after another.
+    if ((goal->type == GOAL_GOTO && !goal->fallback) || goal->type == GOAL_KILL)
+    {
+        return;
+    }
+
+    for (i = 0; i < num_laps; ++i)
+    {
+        lap = &laps[i];
+
+        if (lap->type == goal->type && lap->param == param && lap->line == line)
+        {
+            if (leveltime - lap->last >= LAP_GAP)
+            {
+                ++lap->laps;
+                lap->last = leveltime;
+            }
+
+            return;
+        }
+    }
+
+    if (num_laps < MAX_LAPS)
+    {
+        lap = &laps[num_laps++];
+        lap->type = goal->type;
+        lap->param = param;
+        lap->line = line;
+        lap->laps = 1;
+        lap->first = lap->last = leveltime;
+
+        if (goal->fallback)
+        {
+            M_StringCopy(lap->name, "FALL BACK", sizeof(lap->name));
+        }
+        else
+        {
+            GoalName(goal, lap->name, sizeof(lap->name));
+        }
+    }
+}
+
 static void Go(goal_t *goal, const candidate_t *candidate, double length,
                int reachable, int total)
 {
     char name[64];
-    int ok;
+    int ok, i;
 
     goal->chosen = *candidate;
     goal->planned = true;
@@ -2942,7 +3152,6 @@ static void Go(goal_t *goal, const candidate_t *candidate, double length,
     goal->idle = false;
     goal->landing = false;
     goal->shooting = false;
-    idling = false;
 
     if (goal->type == GOAL_TRIGGER)
     {
@@ -2965,9 +3174,24 @@ static void Go(goal_t *goal, const candidate_t *candidate, double length,
        ? K_Nav_SetGoal(candidate->at.x, candidate->at.y)
        : K_Nav_SetLineGoal(candidate->line, candidate->kind, candidate->at.x, candidate->at.y);
 
+    // Not set off at all: still idling, if it was (K_Brain_IdleTics), and no
+    // lap of a loop - it stands still, trying one thing after another.
     if (!ok)
     {
         CandidateFailed(goal, K_Nav_GetStatus()->problem);
+        return;
+    }
+
+    idling = false;
+    CountLap(goal, candidate->line);
+
+    // The detours it is a fix for come round with it, never gone to.
+    for (i = 1; i < depth - 1; ++i)
+    {
+        if (Detours(goals[i].type))
+        {
+            CountLap(&goals[i], -1);
+        }
     }
 }
 
@@ -3024,7 +3248,8 @@ static boolean HasOpenWay(const goal_t *goal, const k_pose_t *player)
             }
         }
 
-        K_Path_Find(&scratch, start, player->cell, candidates[i].at);
+        K_Nav_FindWay(&scratch, start, player->cell, candidates[i].at, candidates[i].kind,
+                      candidates[i].line, NULL);
 
         if (scratch.result == K_PATH_FOUND)
         {
@@ -3162,14 +3387,31 @@ static boolean WanderSpot(k_vec2_t *spot)
     return false;
 }
 
+// Puts a wander out of a loop on the stack, or returns false: no open spot.
+static boolean AddWander(const char *name, const char *why)
+{
+    k_vec2_t spot;
+    goal_t *wander;
+
+    if (depth >= MAX_GOALS || !WanderSpot(&spot))
+    {
+        return false;
+    }
+
+    wander = Push(GOAL_GOTO, -1);
+    wander->point = spot;
+    wander->wander = true;
+    K_Log(K_LOG_BRAIN, K_LOG_WARN, "%s: %s - added WANDER TO (%.0f, %.0f), to plan again from "
+          "there", name, why, spot.x, spot.y);
+    return true;
+}
+
 // Before the goal on top is planned: if it has been planned LOOP_PLANS times
 // within LOOP_TICS, the stack is going round in a loop, and it is broken.
 // Returns true if it was.
 static boolean BreakLoop(goal_t *goal)
 {
     char name[64], why[K_LOG_LINE_LEN];
-    k_vec2_t spot;
-    goal_t *wander;
     int took;
 
     if (leveltime - goal->plans_since >= LOOP_TICS)
@@ -3197,13 +3439,8 @@ static boolean BreakLoop(goal_t *goal)
 
     GoalName(goal, name, sizeof(name));
 
-    if (depth < MAX_GOALS && WanderSpot(&spot))
+    if (AddWander(name, why))
     {
-        wander = Push(GOAL_GOTO, -1);
-        wander->point = spot;
-        wander->wander = true;
-        K_Log(K_LOG_BRAIN, K_LOG_WARN, "%s: %s - added WANDER TO (%.0f, %.0f), to plan again "
-              "from there", name, why, spot.x, spot.y);
         return true;
     }
 
@@ -3213,6 +3450,184 @@ static boolean BreakLoop(goal_t *goal)
     goal->waiting = K_WAITING_WAY;
     goal->retry_tic = leveltime + IDLE_TICS;
     K_Nav_Clear();
+    return true;
+}
+
+// Each tic: what the player has gained (LAPS), and the time without.
+static void UpdateGains(void)
+{
+    const player_t *player = &players[consoleplayer];
+    int gains = player->killcount + player->itemcount + player->secretcount;
+    int areas = 0, i;
+
+    for (i = 0; i < K_NUM_KEYS; ++i)
+    {
+        gains += K_Specials_HasKey(i) != 0;
+    }
+
+    if (gains != gains_seen)
+    {
+        gains_seen = gains;
+        Gained(false);
+    }
+
+    if (leveltime % TICRATE == 0)
+    {
+        for (i = 0; i < K_Area_Get()->num_areas; ++i)
+        {
+            areas += K_Area_Get()->areas[i].visited != 0;
+        }
+
+        if (areas != areas_seen)
+        {
+            areas_seen = areas;
+            Gained(false);
+        }
+    }
+
+    if (depth > 0 && !idling && !goals[depth - 1].resting && !goals[depth - 1].staying
+     && !goals[depth - 1].shooting && !K_Combat_GetStatus()->battle
+     && !K_Combat_GetStatus()->holding)
+    {
+        ++stall;
+        ++fruitless;
+    }
+}
+
+// Leaves a goal of a loop for a while, and with it whatever stands on it on
+// the stack.
+static void Leave(goal_type_t type, int param, const char *name, const char *why)
+{
+    failed_t *entry;
+    int tics = 0, i;
+
+    if (type == GOAL_GOTO)
+    {
+        tics = FALL_OFF;
+        fall_again = leveltime + tics;
+    }
+    else if (type == GOAL_PLACE)
+    {
+        tics = PLACE_SKIP;
+        SetPlaceAside(param);
+    }
+    else
+    {
+        entry = KeepOffStack(type, param, false, &tics);
+        entry->looped = true;
+        M_snprintf(entry->text, sizeof(entry->text), "%s - left to get out of a loop", name);
+    }
+
+    K_Log(K_LOG_BRAIN, K_LOG_WARN, "LOOP: %s - leaving %s for %d s", why, name, tics / TICRATE);
+
+    for (i = 1; i < depth; ++i)
+    {
+        if (goals[i].type == type
+         && (type == GOAL_GOTO ? goals[i].fallback : goals[i].param == param))
+        {
+            depth = i;
+            break;
+        }
+    }
+
+    goals[depth - 1].planned = false;
+    K_Nav_Clear();
+}
+
+// The most of the choices that keep coming up, or in a stall of the goals on
+// the stack, one is picked from.
+#define MAX_PICKS (MAX_LAPS + MAX_GOALS)
+
+// Each tic: out of a slow loop (LAPS), if in one, at a moment the route can
+// be left. Returns true if the goals changed.
+static boolean BreakSlowLoop(void)
+{
+    const goal_t *top = &goals[depth - 1];
+    const lap_t *worst = NULL;
+    lap_t picks[MAX_PICKS];
+    int num_picks = 0, pass, i;
+    char why[K_LOG_LINE_LEN];
+    k_pose_t player;
+
+    for (i = 0; i < num_laps; ++i)
+    {
+        if (laps[i].laps >= LAPS && laps[i].last - laps[i].first >= LAPS_TICS
+         && (worst == NULL || laps[i].laps > worst->laps))
+        {
+            worst = &laps[i];
+        }
+    }
+
+    if ((worst == NULL && stall < STALL_TICS) || K_Combat_GetStatus()->battle || top->resting
+     || top->fallback || top->wander || top->staying || top->shooting || top->landing
+     || pass_portal >= 0 || !K_Map_GetPlayer(&player) || !player.onground
+     || (!K_Nav_CanPause() && stall < STALL_TICS + STALL_FORCE))
+    {
+        return false;
+    }
+
+    if (worst != NULL)
+    {
+        M_snprintf(why, sizeof(why), "%s came up %d times in %d s with nothing gained",
+                   worst->name, worst->laps, (leveltime - worst->first) / TICRATE);
+    }
+    else
+    {
+        M_snprintf(why, sizeof(why), "nothing gained for %d s", stall / TICRATE);
+    }
+
+    // Detours first, then fixes: those that keep coming up; in a stall, those
+    // on the stack.
+    for (pass = 0; pass < 2 && num_picks == 0; ++pass)
+    {
+        for (i = 0; i < num_laps && worst != NULL; ++i)
+        {
+            if (laps[i].laps >= LAPS - 1
+             && (pass == 0 ? Detours(laps[i].type) : Fixes(laps[i].type))
+             && !(laps[i].type != GOAL_GOTO && IsFailed(laps[i].type, laps[i].param)))
+            {
+                picks[num_picks++] = laps[i];
+            }
+        }
+
+        for (i = 1; i < depth && worst == NULL; ++i)
+        {
+            if (pass == 0 ? Detours(goals[i].type) && goals[i].type != GOAL_GOTO
+                          : Fixes(goals[i].type))
+            {
+                picks[num_picks].type = goals[i].type;
+                picks[num_picks].param = goals[i].param;
+                GoalName(&goals[i], picks[num_picks].name, sizeof(picks[num_picks].name));
+                ++num_picks;
+            }
+        }
+    }
+
+    num_laps = 0;
+    stall = 0;
+    ++breaks;
+
+    if (num_picks > 0)
+    {
+        i = Hash(K_Salt_Mix((unsigned int) leveltime * 17u + breaks)) % num_picks;
+        Leave(picks[i].type, picks[i].param, picks[i].name, why);
+    }
+
+    if (num_picks == 0 || breaks > WANDER_BREAKS)
+    {
+        char name[64];
+
+        goals[depth - 1].planned = false;
+        K_Nav_Clear();
+        GoalName(&goals[depth - 1], name, sizeof(name));
+
+        if (!AddWander(name, num_picks == 0 ? why : "still in a loop") && num_picks == 0)
+        {
+            K_Log(K_LOG_BRAIN, K_LOG_WARN, "LOOP: %s - nothing to leave, nowhere to wander to",
+                  why);
+        }
+    }
+
     return true;
 }
 
@@ -3470,7 +3885,8 @@ static void PlanGoal(goal_t *goal)
             continue;
         }
 
-        K_Path_Find(&scratch, start, player.cell, candidates[i].at);
+        K_Nav_FindWay(&scratch, start, player.cell, candidates[i].at, candidates[i].kind,
+                      candidates[i].line, NULL);
         K_Path_Describe(&scratch, text, sizeof(text));
 
         // A switch that needs a key (red bars, say), or stands behind a door
@@ -8094,6 +8510,12 @@ void K_Brain_Reset(void)
 
     depth = 0;
     num_failed = 0;
+    num_laps = 0;
+    stall = 0;
+    fruitless = 0;
+    breaks = 0;
+    gains_seen = 0;
+    areas_seen = 0;
     num_futile = 0;
     outcome[0] = '\0';
     exit_wanted = K_AutoplayEnabled();
@@ -8150,6 +8572,8 @@ void K_Brain_Reset(void)
     line_uses = calloc(SDL_max(numlines, 1), 1);
     free(line_last);
     line_last = calloc(SDL_max(numlines, 1), sizeof(*line_last));
+    free(moved);
+    moved = calloc(SDL_max(numsectors, 1), sizeof(*moved));
 
     K_Path_SetBlockCost(BlockCost);
     K_Path_SetPinchCost(PinchCost);
@@ -8261,6 +8685,7 @@ void K_Brain_Tick(void)
     UpdateSweep();
     UpdateExit();
     UpdateExplore();
+    UpdateGains();
 
     if (K_Combat_Boss() >= 0)
     {
@@ -8299,6 +8724,7 @@ void K_Brain_Tick(void)
         if (goal->type == GOAL_ITEM)
         {
             item_check_tic = 0;
+            Gained(false);
         }
 
         DoneGoal("picked it up");
@@ -8433,7 +8859,7 @@ void K_Brain_Tick(void)
         place_check_tic = 0;
     }
 
-    if (DoneIfOpen(goal) || ConsiderHeldUp(goal) || ConsiderChase() || ConsiderFallBack()
+    if (BreakSlowLoop() || DoneIfOpen(goal) || ConsiderHeldUp(goal) || ConsiderChase() || ConsiderFallBack()
      || ConsiderWayBack(goal) || ConsiderTelefrag(goal) || ConsiderItems(goal)
      || ConsiderCrush(goal) || ConsiderPlaces(goal) || ConsiderChained(goal))
     {
@@ -8912,6 +9338,11 @@ int K_Brain_GoalCount(void)
 int K_Brain_IdleTics(void)
 {
     return idling ? leveltime - idle_since : 0;
+}
+
+int K_Brain_FruitlessTics(void)
+{
+    return fruitless;
 }
 
 void K_Brain_GoalText(int index, char *buf, int buf_len)
