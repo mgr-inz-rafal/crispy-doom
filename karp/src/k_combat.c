@@ -1144,6 +1144,23 @@ extern void A_CyberAttack();
 #define TRAP_SEEN 1536.0
 #define TRAP_TICS 8
 
+// A stretch thick with barrels: MINE_BARRELS or more within BLAST_SAFE of the
+// player or of the route MINE_AHEAD ahead (Doom II MAP23, "Barrels o' Fun":
+// 60 of them in the start hall, a mancubus let out behind the player as it
+// steps off the start; popping one by the way, fighting, stepping away from
+// a blast, the bot was dead within 6 s in 15 tries of 19). No place there is
+// safe, but a chain spreads at 8 units a tic at the most, and the player
+// runs 16.7: so on along the route, no fight begun, no barrel popped, no
+// blast stepped away from unless the route leads nearer to it - until
+// MINE_TICS after the last such moment. Nor is one asleep shot at: at the
+// teleporter's landing there, five hell knights and as many chaingunners
+// sleep among 19 barrels, and the shot woke them all.
+#define MINE_BARRELS 6
+#define MINE_AHEAD 384.0
+#define MINE_TICS (TICRATE / 2)
+#define MINE_BLOWS 80.0             // a monster nearer than this is fought
+#define MINE_THICK 256.0            // an item is among them (K_Combat_ThickWithBarrels)
+
 // In battle, a spot within BLAST_SAFE of a barrel scores less: a monster's
 // shot may set it off (the user: hit hard by a barrel a monster shot).
 #define BARREL_AWAY 2.0
@@ -1866,6 +1883,10 @@ typedef enum
 static barrel_t barrels[MAX_BARRELS];
 static int num_barrels;
 static boolean chain_near[MAX_BARRELS];     // per chain (its first barrel)
+static boolean minefield;                   // running on through barrels
+static int mine_until;                      // (MINE_BARRELS), till then
+static int blast_tic;                       // when a barrel last blew up
+                                            // within reach of the player
 
 static const mobj_t *barrel_mo;             // the barrel shot at, NULL if none
 static int barrel_target = -1;              // its index this tic
@@ -2270,7 +2291,14 @@ static double AxisDistance(k_vec2_t a, k_vec2_t b)
 static void AddBarrel(const mobj_t *mo, boolean *changed)
 {
     boolean live = mo->health > 0 && (mo->flags & MF_SHOOTABLE);
+    k_vec2_t at = { ToMap(mo->x), ToMap(mo->y) };
     barrel_t *barrel;
+
+    if (!live && mo->state == &states[S_BEXP4]
+     && AxisDistance(at, standing_at) < BLAST + PLAYER_RADIUS)
+    {
+        blast_tic = leveltime;
+    }
 
     if (num_barrels == MAX_BARRELS
      || (!live && (mo->state == NULL || mo->state - states < S_BEXP
@@ -2522,7 +2550,12 @@ static void Collect(const player_t *player)
 // "the imp", "its own blast"; what hurt the player.
 static void AttackerName(const player_t *player, char *buf, int buf_len)
 {
-    if (player->attacker == NULL)
+    if (player->attacker == NULL && blast_tic > 0 && leveltime - blast_tic <= 1)
+    {
+        // Set off by one whose own blast nobody is behind.
+        M_StringCopy(buf, "a barrel blowing up", buf_len);
+    }
+    else if (player->attacker == NULL)
     {
         M_StringCopy(buf, "a floor that hurts, or a crusher", buf_len);
     }
@@ -4354,7 +4387,7 @@ static void ChooseTarget(const player_t *player)
          || (!monster->awake && monster->distance > ASLEEP_REACH)
          || (!bold && FarAndDodgeable(monster, monster_mobjs[i])) || IgnoredTarget(i)
          || LeftAlone(i) || (monster->infighting && !BlockerWaited(i, true)) || Spared(i)
-         || Crushed(i))
+         || Crushed(i) || (minefield && !monster->awake))
         {
             continue;
         }
@@ -6237,6 +6270,82 @@ static void SetBarrel(int index, barrelwhy_t why, const char *reason)
     }
 }
 
+// The route's point `ahead` on from the player, or where it ends.
+static k_vec2_t RouteAhead(k_vec2_t me, double ahead)
+{
+    const k_path_t *path = K_Nav_GetPath();
+    k_vec2_t a = me;
+    int k;
+
+    for (k = SDL_max(K_Nav_GetStatus()->target, 1); path != NULL && k < path->num_points; ++k)
+    {
+        k_vec2_t b = path->points[k];
+        double length = Distance(a, b);
+
+        if (length >= ahead)
+        {
+            a.x += (b.x - a.x) * ahead / length;
+            a.y += (b.y - a.y) * ahead / length;
+            return a;
+        }
+
+        ahead -= length;
+        a = b;
+    }
+
+    return a;
+}
+
+// Each tic: whether the player is among barrels, to run on (MINE_BARRELS).
+static void UpdateMinefield(k_vec2_t me)
+{
+    boolean was = minefield;
+    k_vec2_t points[1 + (int) (MINE_AHEAD / 64.0)];
+    int count = 0, i, k;
+
+    if (K_Nav_GetPath() == NULL || K_Nav_GetStatus()->state != K_NAV_DRIVING)
+    {
+        minefield = false;
+        return;
+    }
+
+    for (k = 0; k < arrlen(points); ++k)
+    {
+        points[k] = k == 0 ? me : RouteAhead(me, k * 64.0);
+    }
+
+    for (i = 0; i < num_barrels; ++i)
+    {
+        for (k = 0; k < arrlen(points); ++k)
+        {
+            if (AxisDistance(points[k], barrels[i].at) < BLAST_SAFE)
+            {
+                ++count;
+                break;
+            }
+        }
+    }
+
+    if (count >= MINE_BARRELS)
+    {
+        mine_until = leveltime + MINE_TICS;
+    }
+
+    minefield = num_monsters > 0 && leveltime < mine_until;
+
+    if (minefield && !escape)
+    {
+        escape = true;
+        M_StringCopy(escape_why, "running on out of the barrels", sizeof(escape_why));
+    }
+
+    if (minefield != was)
+    {
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, minefield ? "%d barrels here or on the way on - running "
+              "on, no stop to fight" : "out of the barrels", count);
+    }
+}
+
 // Whether to shoot a barrel rather than the target (the user, on
 // Doom II MAP02's barrels): one the brain wants out of the way, when no
 // monster is to be shot; one whose blast is worth more than a shot at the
@@ -6301,7 +6410,7 @@ static void ChooseBarrel(const player_t *player)
         best = -1;
     }
 
-    if (player->pendingweapon != wp_nochange || weapon == NULL)
+    if (minefield || player->pendingweapon != wp_nochange || weapon == NULL)
     {
         DropBarrel();
         return;
@@ -7869,7 +7978,9 @@ static void UpdateBattle(const player_t *player)
     // bonuses beside it, stuck on the demon, bitten down to 21). Nor with the
     // player's rocket on its way (ROCKET_RADIUS): the run could take it into
     // the burst.
-    flee = escape && !BlowsNear(battle ? KEEP_AWAY : CLOSE_REACH)
+    // Among barrels, only one in arm's reach, in the way, stops the player
+    // (MINE_BARRELS).
+    flee = escape && !BlowsNear(minefield ? MINE_BLOWS : battle ? KEEP_AWAY : CLOSE_REACH)
         && !(battle && RocketFlying(player));
     fight = (WorthFighting() || avoid >= 0 || bfg_pending) && !flee && !burning && !island;
     calm = fight ? 0 : calm + 1;
@@ -8632,7 +8743,16 @@ static void UpdateDodge(const player_t *player)
     }
 
     blast = PendingBlast(player);
-    primed = blast < 0 ? PrimedNear(player) : -1;
+    primed = blast < 0 && !minefield ? PrimedNear(player) : -1;
+
+    // Among barrels: on, but not nearer to one going off.
+    if (blast >= 0 && minefield
+     && AxisDistance(RouteAhead(me, MOVE_LOOK), barrels[blast].at)
+        >= AxisDistance(me, barrels[blast].at))
+    {
+        blast = -1;
+    }
+
     blow = blast < 0 && primed < 0 ? BlowFrom(player) : -1;
 
     if (blast < 0 && primed < 0 && blow < 0)
@@ -10735,6 +10855,9 @@ void K_Combat_Reset(void)
     dodging_primed = false;
     primed_mo = NULL;
     primed_tics = 0;
+    minefield = false;
+    mine_until = 0;
+    blast_tic = 0;
     shot_mo = NULL;
     shot_tic = -1;
     dodging_missile = false;
@@ -10868,6 +10991,7 @@ void K_Combat_Tick(int driving)
         UpdateReserve(player);
         UpdateDaring(player);
         UpdateBlocker(me);
+        UpdateMinefield(me);
         UpdateVolley(player);
         ChooseTarget(player);
         CountMisses(player);
@@ -11992,6 +12116,24 @@ void K_Combat_ShootBarrel(int on, double x, double y)
     blocking_wanted = on != 0;
     blocking_at.x = x;
     blocking_at.y = y;
+}
+
+int K_Combat_AmongBarrels(void)
+{
+    return minefield;
+}
+
+int K_Combat_ThickWithBarrels(double x, double y)
+{
+    k_vec2_t at = { x, y };
+    int count = 0, i;
+
+    for (i = 0; i < num_barrels && num_monsters > 0; ++i)
+    {
+        count += barrels[i].live && AxisDistance(barrels[i].at, at) < MINE_THICK;
+    }
+
+    return count >= MINE_BARRELS;
 }
 
 int K_Combat_BlastsPending(double x, double y, double reach)

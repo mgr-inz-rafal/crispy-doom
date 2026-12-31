@@ -36,6 +36,7 @@
 #include "g_game.h" // [crispy] demo_gotonextlvl
 
 #include "doomstat.h"
+#include "karp.h" // [Karp]
 
 
 void G_PlayerReborn (int player);
@@ -787,6 +788,8 @@ void P_RemoveMobj (mobj_t* mobj)
     S_StopSound (mobj);
     }
     
+    K_ThingRemoved(mobj); // [Karp]
+
     // free block
     P_RemoveThinker ((thinker_t*)mobj);
 }

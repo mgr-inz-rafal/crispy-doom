@@ -5756,9 +5756,12 @@ static boolean ConsiderItems(goal_t *goal)
     // exit floor (E1M8: health is what it takes), nor off a fall back, the
     // fix in its way included, nor off a way back being opened, nor past a
     // lift or a door that goes back but for health at CRITICAL (PASS_TICS),
-    // nor off a chase (ConsiderChase).
+    // nor off a chase (ConsiderChase), nor out of a run through barrels but
+    // for that (K_Combat_AmongBarrels; Doom II MAP23: back through the start
+    // hall for a shotgun beside the mancubus's cage, blown up there).
     if (leveltime < item_check_tic || !goal->planned || goal->staying || FallingBack() >= 0
-     || OpeningWayBack() >= 0 || (pass_portal >= 0 && !critical) || ChaseOn() >= 0)
+     || OpeningWayBack() >= 0 || ((pass_portal >= 0 || K_Combat_AmongBarrels()) && !critical)
+     || ChaseOn() >= 0)
     {
         return false;
     }
@@ -5915,6 +5918,7 @@ static boolean ConsiderItems(goal_t *goal)
         if (!item->present || item->suit || item->by_exit || item->under_crusher || reach <= 0.0
          || distance > reach
          || leveltime < item_skip[i] || IsFailed(GOAL_ITEM, i) || OnChain(i)
+         || (!critical && K_Combat_ThickWithBarrels(item->at.x, item->at.y))
          || (fighting && !item->urgent)
          || (detour_at >= 0 && !stacking && !GoesFirst(item, critical))
          || (stacking && lives_only && !(detour_at >= 0 && GoesFirst(item, critical))
@@ -6446,6 +6450,7 @@ static boolean ConsiderPlaces(goal_t *goal)
     // a time; not on the way to a boss, nor anywhere near one.
     if (!goal->planned || goal->staying || FallingBack() >= 0 || OpeningWayBack() >= 0
      || (pass_portal >= 0 && sweep_since <= 0) || ChaseOn() >= 0 || depth >= MAX_GOALS
+     || K_Combat_AmongBarrels()
      || goal->type == GOAL_GOTO || goal->type == GOAL_TELEFRAG || goal->type == GOAL_BARREL
      || goal->type == GOAL_KILL || (goal->type == GOAL_TRIGGER && (goal->used || goal->moving))
      || K_Combat_GetStatus()->battle || K_Combat_Boss() >= 0
@@ -6501,6 +6506,7 @@ static boolean ConsiderPlaces(goal_t *goal)
         }
 
         if (place->tries >= PLACE_TRIES || leveltime < place->skip || leveltime < place->later
+         || K_Combat_ThickWithBarrels(place->spot.x, place->spot.y)
          || boss || PlaceDone(i))
         {
             continue;

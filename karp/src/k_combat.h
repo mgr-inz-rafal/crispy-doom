@@ -261,6 +261,14 @@ void K_Combat_ShootBarrel(int on, double x, double y);
 // How many barrels within reach of (x, y) are shot and about to blow up.
 int K_Combat_BlastsPending(double x, double y, double reach);
 
+// Whether the player is running on through a stretch thick with barrels
+// (k_combat.c: MINE_BARRELS): no detour meanwhile.
+int K_Combat_AmongBarrels(void);
+
+// Whether a point lies in the thick of the barrels, with monsters left alive
+// to set them off: nothing there is worth a detour.
+int K_Combat_ThickWithBarrels(double x, double y);
+
 // After nav built the command: brings up the weapon wanted, and fires if,
 // after the command's turn, the player faces the target, and the shot is
 // safe both from there and from where it leaves the weapon. Leaves alone a

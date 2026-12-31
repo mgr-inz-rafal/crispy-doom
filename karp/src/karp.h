@@ -63,6 +63,13 @@ void K_Frame(void);
 // End of P_SetupLevel: rebuilds Karp's copy of the level.
 void K_LevelLoaded(void);
 
+// P_RemoveMobj, before the thing goes: while the bot plays, nothing refers to
+// a monster removed any more. Vanilla leaves such references, to memory soon
+// freed: a barrel remembers whose shot set it off, and blew up with a crash
+// once that lost soul was gone (Doom II MAP23).
+struct mobj_s;
+void K_ThingRemoved(const struct mobj_s *mo);
+
 // End of G_DoLoadGame: rebuilds it again from the world the savegame
 // restored (P_SetupLevel ran before, on the level as it starts; every
 // thing and mover has been replaced since).

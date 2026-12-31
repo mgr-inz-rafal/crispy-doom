@@ -17,6 +17,7 @@
 #include "i_system.h"
 #include "i_video.h"
 #include "m_argv.h"
+#include "p_local.h"
 #include "r_state.h"
 
 #include "karp.h"
@@ -333,6 +334,47 @@ void K_Frame(void)
     if (console_open)
     {
         K_Console_Frame();
+    }
+}
+
+void K_ThingRemoved(const mobj_t *mo)
+{
+    thinker_t *thinker;
+    int i;
+
+    // Only a monster is ever a target or an attacker: not shots, puffs and
+    // blood, removed all the time.
+    if (!autoplay_enabled || !(mo->info->flags & MF_SHOOTABLE))
+    {
+        return;
+    }
+
+    for (thinker = thinkercap.next; thinker != &thinkercap; thinker = thinker->next)
+    {
+        mobj_t *other = (mobj_t *) thinker;
+
+        if (thinker->function.acp1 != (actionf_p1) P_MobjThinker)
+        {
+            continue;
+        }
+
+        if (other->target == mo)
+        {
+            other->target = NULL;
+        }
+
+        if (other->tracer == mo)
+        {
+            other->tracer = NULL;
+        }
+    }
+
+    for (i = 0; i < MAXPLAYERS; ++i)
+    {
+        if (players[i].attacker == mo)
+        {
+            players[i].attacker = NULL;
+        }
     }
 }
 
