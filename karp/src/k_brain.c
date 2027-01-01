@@ -7248,11 +7248,11 @@ static void UpdateEscape(void)
         return;
     }
 
-    // Past a spider mastermind, whatever it goes for.
+    // Past a spider mastermind, whatever it goes for, or a boss by the exit.
     if (K_Combat_RunPast())
     {
         dashing = -1;
-        K_Combat_Escape("running past the spider mastermind");
+        K_Combat_Escape("running past the boss");
         return;
     }
 
@@ -8081,7 +8081,8 @@ static boolean ConsiderFallBack(void)
 
     if (!K_Combat_GetStatus()->battle || K_Combat_GetStatus()->holding
      || leveltime < fall_again || depth >= MAX_GOALS - 1 || K_Combat_Invulnerable()
-     || FallingBack() >= 0 || K_Combat_Giants() || !K_Map_GetPlayer(&player)
+     || FallingBack() >= 0 || K_Combat_Giants() || K_Combat_RunPast()
+     || !K_Map_GetPlayer(&player)
      || (here = K_Area_Of(player.cell)) < 0 || K_Area_Safe(here))
     {
         return false;
@@ -8879,6 +8880,9 @@ void K_Brain_Tick(void)
     }
     UpdateShooting();
     K_Combat_Needed(NeededKind());
+    K_Combat_ExitLeft(depth == 1 && goals[0].type == GOAL_EXIT && goals[0].planned
+                      && K_Nav_GetStatus()->state == K_NAV_DRIVING
+                      ? K_Nav_GetStatus()->remaining : -1.0);
     telefrag = TelefragOn();
     K_Combat_Telefrag(telefrag >= 0, telefrag >= 0 ? K_Graph_Get()->teleports[telefrag].to.x : 0.0,
                       telefrag >= 0 ? K_Graph_Get()->teleports[telefrag].to.y : 0.0);

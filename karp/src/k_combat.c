@@ -1250,6 +1250,11 @@ extern void A_Explode();
 #define PAST_REACH 2048.0
 #define PAST_CELLS 200
 #define PAST_LINGER (3 * TICRATE)
+// So is a Cyberdemon, and whatever the cells at hand, with no more than
+// PAST_EXIT left of the way out of the level (Doom II MAP29: it stands right
+// before the exit; 1 to 3 s away, the bot stopped to fight it, ducked from
+// its rockets and fell back, and died of it in 5 games of 7).
+#define PAST_EXIT 1536.0
 
 // In battle, a spot within BLAST_SAFE of a barrel scores less: a monster's
 // shot may set it off (the user: hit hard by a barrel a monster shot).
@@ -1997,7 +2002,8 @@ static int num_barrels;
 static boolean chain_near[MAX_BARRELS];     // per chain (its first barrel)
 static boolean minefield;                   // running on through barrels
 static int mine_until;                      // (MINE_BARRELS), till then
-static int past_until;                      // run past a spider mastermind, till then
+static int past_until;                      // run past a boss (PAST_REACH), till then
+static double exit_left = -1.0;             // the way left to the exit (K_Combat_ExitLeft)
 static int blast_tic;                       // when a barrel last blew up
                                             // within reach of the player
 
@@ -6438,14 +6444,15 @@ static k_vec2_t RouteAhead(k_vec2_t me, double ahead)
     return a;
 }
 
-// Each tic: whether there is a spider mastermind to run past (PAST_REACH).
+// Each tic: whether there is a boss to run past (PAST_REACH, PAST_EXIT).
 static void UpdatePast(const player_t *player)
 {
     boolean was = leveltime < past_until;
+    boolean leaving = exit_left >= 0.0 && exit_left <= PAST_EXIT;
+    boolean armed = player->weaponowned[wp_bfg] && player->ammo[am_cell] >= PAST_CELLS;
     int i;
 
-    if (K_Combat_Invulnerable() || needed == MT_SPIDER
-     || (player->weaponowned[wp_bfg] && player->ammo[am_cell] >= PAST_CELLS))
+    if (K_Combat_Invulnerable())
     {
         past_until = 0;
         return;
@@ -6453,11 +6460,18 @@ static void UpdatePast(const player_t *player)
 
     for (i = 0; i < num_monsters; ++i)
     {
-        if (monsters[i].type == MT_SPIDER && monsters[i].awake && monsters[i].visible
+        if (((monsters[i].type == MT_SPIDER && (leaving || !armed))
+             || (monsters[i].type == MT_CYBORG && leaving))
+         && monsters[i].type != needed && monsters[i].awake && monsters[i].visible
          && monsters[i].distance < PAST_REACH
          && monster_mobjs[i] != giants_mo[0] && monster_mobjs[i] != giants_mo[1])
         {
-            if (!was)
+            if (!was && leaving)
+            {
+                K_Log(K_LOG_COMBAT, K_LOG_INFO, "the %s, %.0f units off, the exit %.0f on - run "
+                      "past, not fought", monsters[i].name, monsters[i].distance, exit_left);
+            }
+            else if (!was)
             {
                 K_Log(K_LOG_COMBAT, K_LOG_INFO, "the %s, %.0f units off - run past, not fought",
                       monsters[i].name, monsters[i].distance);
@@ -6466,6 +6480,11 @@ static void UpdatePast(const player_t *player)
             past_until = leveltime + PAST_LINGER;
             return;
         }
+    }
+
+    if (was && ((armed && !leaving) || needed == MT_SPIDER))
+    {
+        past_until = 0;
     }
 }
 
@@ -10203,7 +10222,8 @@ static boolean DuckThreat(const player_t *player, duckfrom_t *from)
         if (mo->target != player->mo || mo->state == NULL || !attack_states[mo->state - states]
          || (mo->type != MT_VILE && mo->type != MT_BABY && mo->type != MT_SPIDER
              && mo->type != MT_CYBORG)
-         || (mo->type == MT_SPIDER && escape && leveltime < past_until)
+         || ((mo->type == MT_SPIDER || mo->type == MT_CYBORG) && escape
+             && leveltime < past_until)
          || monsters[i].distance > SIGHT_REACH || !K_Sight_Things(mo, player->mo))
         {
             continue;
@@ -11559,6 +11579,7 @@ void K_Combat_Reset(void)
     minefield = false;
     mine_until = 0;
     past_until = 0;
+    exit_left = -1.0;
     blast_tic = 0;
     shot_mo = NULL;
     shot_tic = -1;
@@ -13057,6 +13078,11 @@ void K_Combat_ShootBarrel(int on, double x, double y)
     blocking_wanted = on != 0;
     blocking_at.x = x;
     blocking_at.y = y;
+}
+
+void K_Combat_ExitLeft(double left)
+{
+    exit_left = left;
 }
 
 int K_Combat_RunPast(void)
