@@ -169,11 +169,15 @@
 // with a boss on the player (K_Combat_Boss; the user, Doom II MAP10: run
 // for it more eagerly when the Cyberdemon comes after the player), a run
 // out of the fight, the way there within INVULN_REACH (k_brain.c). Not
-// while the player has INVULN_KEEP of it left. Walked over on the way, it
+// while the player has INVULN_KEEP of it left - as long as a boss is chased
+// (k_combat.c: CHASE_LEFT): with it still alive then, the next sphere (Doom
+// II MAP08: two of them by the Cyberdemon, 90 apart; one taken, the barons
+// fought for its 30 s, the other forgotten, and the bot died in the room
+// seconds after it wore off). Walked over on the way, it
 // is picked up as any item.
 #define INVULN_WORTH 100.0
 #define INVULN_REACH 1536.0
-#define INVULN_KEEP (4 * TICRATE)
+#define INVULN_KEEP (8 * TICRATE)
 
 // The same for armour, a little less eager (the user, E1M5: green armour in
 // plain sight by the start, at 0%, was left; worth 33, it paid for some 470

@@ -6942,7 +6942,8 @@ static void UpdateExplore(void)
 // corridor, clawed; Doom II MAP14: a hold that had killed five was broken
 // off for a medikit among the monsters held short of) - until the fight
 // for it is over. Not for health at CRITICAL: worth any risk; nor for
-// invulnerability, which makes the monsters there harmless; nor into an
+// invulnerability, which makes the monsters there harmless - unless one that
+// hits hard stands within reach of the way (K_Combat_WayBarred); nor into an
 // area with a boss inside, never held short of (k_combat.c: BossInside) -
 // run past it, the boss's rockets left behind by a running player (the
 // user, E2M8: at 36 health the soulsphere's way went into the Cyberdemon's
@@ -6959,16 +6960,16 @@ static boolean RunWaits(const goal_t *goal, const k_item_t *item)
     int area, tough = -1;
 
     if ((item->kind == K_ITEM_HEALTH && K_Condition_Get()->health == K_NEED_CRITICAL)
-     || item->invuln)
+     || (item->invuln && K_Combat_Invulnerable()))
     {
         return false;
     }
 
-    area = K_Combat_MonstersAhead();
+    area = item->invuln ? -1 : K_Combat_MonstersAhead();
 
     if (area < 0)
     {
-        tough = K_Combat_ToughOnWay();
+        tough = item->invuln ? K_Combat_WayBarred() : K_Combat_ToughOnWay();
     }
 
     if ((area >= 0 || tough >= 0) && run_waited != goal->param)

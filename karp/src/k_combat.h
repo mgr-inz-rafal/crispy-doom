@@ -175,6 +175,11 @@ int K_Combat_MonstersAhead(void);
 // (K_Combat_Monster); -1 if none. A run for an item waits for its fight.
 int K_Combat_ToughOnWay(void);
 
+// The nearest awake monster above the weak tier, no boss, fighting another or
+// not, that the route ahead passes within its blows' reach, out to BARRED_WAY
+// along it; -1 if none. The run for an invulnerability sphere waits for it.
+int K_Combat_WayBarred(void);
+
 // Whether the weapon (weapontype_t), with ammo, would kill in time a monster
 // awake that the player is outgunned by - one the guns and rounds it holds
 // cannot kill (k_combat.c: hopeless), which is not fought but kept off; 0

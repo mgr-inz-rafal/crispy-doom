@@ -735,6 +735,16 @@ extern void A_Explode();
 #define CHASE_WEIGHT 2.0
 #define CHASE_NEAR 128.0
 
+// The run for a sphere, a boss on the player, does not go past one that costs
+// BARRED_COST or more, the boss aside, within BARRED_REACH of the way there,
+// out to BARRED_WAY along it: it waits for its fight (K_Combat_WayBarred;
+// Doom II MAP08, the barons round the Cyberdemon: the way to the sphere is a
+// jump to the ledge they stand on - waited for in the whole room's sight,
+// then jumped into their claws).
+#define BARRED_COST 20.0
+#define BARRED_REACH 80.0
+#define BARRED_WAY 1024.0
+
 // A hard fight, which an invulnerability sphere is for (the user: grab it
 // when preparing for tough fights - a Cyberdemon, masses of monsters): awake
 // in sight within HARD_REACH, not fighting another, a monster whose kind
@@ -4017,6 +4027,16 @@ static void UpdateHard(const player_t *player)
     {
         const k_monster_t *monster = &monsters[i];
 
+        // Invulnerable, a boss fighting another is still to be reckoned with
+        // once that wears off: chased, and the next sphere worth a run.
+        if (monster->awake && monster->visible && monster->infighting
+         && player->powers[pw_invulnerability] > 0 && monster->distance <= HARD_REACH
+         && Kind(monster->type)->cost >= HARD_ONE)
+        {
+            boss_seen = leveltime;
+            boss_type = monster->type;
+        }
+
         if (monster->awake && monster->visible && !monster->infighting
          && monster->distance <= HARD_REACH)
         {
@@ -4490,7 +4510,8 @@ static void ChooseTarget(const player_t *player)
         }
     }
 
-    // Not one fighting another, nor one about to be telefragged.
+    // Not one fighting another - but a boss chased (CHASE_LEFT), there is no
+    // time to wait for who wins - nor one about to be telefragged.
     for (i = 0; i < num_monsters; ++i)
     {
         const k_monster_t *monster = &monsters[i];
@@ -4499,7 +4520,8 @@ static void ChooseTarget(const player_t *player)
         if (!monster->shootable || monster->distance > TARGET_REACH
          || (!monster->awake && monster->distance > ASLEEP_REACH)
          || (!bold && FarAndDodgeable(monster, monster_mobjs[i])) || IgnoredTarget(i)
-         || LeftAlone(i) || (monster->infighting && !BlockerWaited(i, true)) || Spared(i)
+         || LeftAlone(i) || Spared(i)
+         || (monster->infighting && !Chased(player, monster->type) && !BlockerWaited(i, true))
          || Crushed(i) || (minefield && !monster->awake))
         {
             continue;
@@ -12880,6 +12902,46 @@ int K_Combat_ToughOnWay(void)
         for (k = SDL_max(nav->target, 0); k < path->num_points && along <= WARY_REACH; ++k)
         {
             if (SegmentDistance(from, path->points[k], monster->at) < keep)
+            {
+                best = i;
+                break;
+            }
+
+            along += Distance(from, path->points[k]);
+            from = path->points[k];
+        }
+    }
+
+    return best;
+}
+
+int K_Combat_WayBarred(void)
+{
+    const k_navstatus_t *nav = K_Nav_GetStatus();
+    const k_path_t *path = K_Nav_GetPath();
+    const mobj_t *player_mo = players[consoleplayer].mo;
+    int best = -1, i, k;
+
+    if (path == NULL || nav->state != K_NAV_DRIVING || player_mo == NULL)
+    {
+        return -1;
+    }
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        const k_monster_t *monster = &monsters[i];
+        k_vec2_t from = { ToMap(player_mo->x), ToMap(player_mo->y) };
+        double cost = Kind(monster->type)->cost, along = 0.0;
+
+        if (!monster->awake || cost < BARRED_COST || cost >= HARD_ONE
+         || (best >= 0 && monster->distance >= monsters[best].distance))
+        {
+            continue;
+        }
+
+        for (k = SDL_max(nav->target, 0); k < path->num_points && along <= BARRED_WAY; ++k)
+        {
+            if (SegmentDistance(from, path->points[k], monster->at) < BARRED_REACH)
             {
                 best = i;
                 break;
