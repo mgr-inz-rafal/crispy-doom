@@ -1753,6 +1753,49 @@ int K_Map_BlocksNear(k_vec2_t min, k_vec2_t max, int *found, int max_found)
     return count;
 }
 
+int K_Map_SolidsNear(k_vec2_t min, k_vec2_t max, k_block_t *found, int max_found)
+{
+    const mobj_t *player = players[consoleplayer].mo;
+    int x0 = SDL_max(0, (MapToFixed(min.x) - MAXRADIUS - bmaporgx) >> MAPBLOCKSHIFT);
+    int x1 = SDL_min(bmapwidth - 1, (MapToFixed(max.x) + MAXRADIUS - bmaporgx) >> MAPBLOCKSHIFT);
+    int y0 = SDL_max(0, (MapToFixed(min.y) - MAXRADIUS - bmaporgy) >> MAPBLOCKSHIFT);
+    int y1 = SDL_min(bmapheight - 1, (MapToFixed(max.y) + MAXRADIUS - bmaporgy) >> MAPBLOCKSHIFT);
+    int count = 0, bx, by;
+
+    if (!map.loaded)
+    {
+        return 0;
+    }
+
+    for (by = y0; by <= y1; ++by)
+    {
+        for (bx = x0; bx <= x1; ++bx)
+        {
+            const mobj_t *mo;
+
+            for (mo = blocklinks[by * bmapwidth + bx]; mo != NULL && count < max_found;
+                 mo = mo->bnext)
+            {
+                k_vec2_t at = { FixedToMap(mo->x), FixedToMap(mo->y) };
+                double radius = FixedToMap(mo->radius);
+
+                if (!(mo->flags & MF_SOLID) || (mo->flags & MF_COUNTKILL) || mo->type == MT_SKULL
+                 || mo == player || at.x + radius < min.x || at.x - radius > max.x
+                 || at.y + radius < min.y || at.y - radius > max.y)
+                {
+                    continue;
+                }
+
+                found[count].at = at;
+                found[count].radius = radius;
+                found[count++].barrel = mo->type == MT_BARREL;
+            }
+        }
+    }
+
+    return count;
+}
+
 int K_Map_GetPlayer(k_pose_t *pose)
 {
     const mobj_t *mo = players[consoleplayer].mo;

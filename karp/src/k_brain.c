@@ -1010,6 +1010,11 @@ static int fall_again;
 #define GIANT_KEEP 448.0
 static int giants_again;
 
+// Run past a spider mastermind (K_Combat_RunPast), the way an item may be out
+// of the player's for each health it is worth: at 16 units a tic and 30 health
+// a second, a stimpack 180 units off gives back what fetching it takes.
+#define PAST_WAY 15.0
+
 static candidate_t fix_candidates[MAX_CANDIDATES];
 static int fix_order[MAX_CANDIDATES];       // least way through them first
 static double fix_least[MAX_CANDIDATES];    // the least way through each
@@ -6068,6 +6073,14 @@ static boolean ConsiderItems(goal_t *goal)
             through = 0.0;
         }
 
+        // In a spider mastermind's sight, each second costs more health than
+        // most items give (PAST_WAY).
+        if (K_Combat_RunPast() && !sphere && detour > item->together * PAST_WAY)
+        {
+            item_skip[order[k]] = leveltime + TICRATE;
+            continue;
+        }
+
         detour += (damage + risk) * DAMAGE_WAY;
 
         if (sphere && detour > reach)
@@ -7231,6 +7244,14 @@ static void UpdateEscape(void)
         dashing = -1;
         K_Combat_Escape(goals[FallingBack()].giants ? "two giants to set on each other"
                         : "falling back to a safe area");
+        return;
+    }
+
+    // Past a spider mastermind, whatever it goes for.
+    if (K_Combat_RunPast())
+    {
+        dashing = -1;
+        K_Combat_Escape("running past the spider mastermind");
         return;
     }
 

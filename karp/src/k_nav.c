@@ -434,6 +434,20 @@
 // one, a whole step before the boxes touch, so this starts further out
 // than for walls.
 #define AVOID_BLOCK_DISTANCE 32.0
+
+// Run up against the side of one (SlideRound): along it till clear of it by
+// SLIDE_CLEAR. The boxes are square: with the nearest corner kept off as if
+// round, two barrels 12 units further apart than the player is wide turned
+// it to and fro between them, half a unit short of the gap, for 35 tics,
+// till they blew up (Doom II MAP23).
+// Where that end is within SLIDE_DROP of a drop, no faster than SLIDE_SLOW,
+// and by a thing with a drop that near the drift sideways is stopped before
+// any speeding up (past a torch on MAP23's walkway, the box half over the
+// side, the player slid on over it, 28 times in 9 minutes).
+#define SLIDE_CLEAR 2.0
+#define SLIDE_DROP 24.0
+#define SLIDE_SLOW 3.0
+#define PLAYER_RADIUS 16.0
 #define MAX_AVOID_BLOCKS 16
 
 // Going round an item left lying for later (k_items.h: spare - a radiation
@@ -1504,26 +1518,125 @@ static void AvoidWalls(const body_t *body, double *vx, double *vy)
     }
 }
 
+// Whether the player's box at a point overlaps one of the solid things.
+static boolean Overlaps(const k_block_t *blocks, int count, double x, double y)
+{
+    int i;
+
+    for (i = 0; i < count; ++i)
+    {
+        double reach = blocks[i].radius + PLAYER_RADIUS;
+
+        if (fabs(x - blocks[i].at.x) < reach && fabs(y - blocks[i].at.y) < reach)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Stopped by the side of a solid thing in its next step: straight along that
+// side, all the thrust for it, to where the target is clear of it, or else
+// to the nearer end with room (SLIDE_CLEAR). Judged from where the player
+// is: the body foreseen runs on through the thing.
+static boolean SlideRound(const body_t *body, const k_block_t *blocks, int count,
+                          k_vec2_t target, double *vx, double *vy)
+{
+    k_pose_t pose;
+    int i, axis, k;
+
+    if (!K_Map_GetPlayer(&pose) || !pose.onground)
+    {
+        return false;
+    }
+
+    for (i = 0; i < count; ++i)
+    {
+        double reach = blocks[i].radius + PLAYER_RADIUS;
+        double off[2] = { pose.x - blocks[i].at.x, pose.y - blocks[i].at.y };
+        double step[2] = { pose.momx, pose.momy }, wish[2] = { *vx, *vy };
+        double to[2] = { target.x - blocks[i].at.x, target.y - blocks[i].at.y };
+        double now[2] = { body->x - blocks[i].at.x, body->y - blocks[i].at.y };
+
+        // Across one axis against the side, along the other past it.
+        for (axis = 0; axis < 2; ++axis)
+        {
+            int along = 1 - axis;
+            double into = SDL_max(fabs(step[axis]), fabs(wish[axis]));
+            double ends[2];
+
+            if (fabs(off[axis]) < reach || fabs(off[axis]) - into >= reach
+             || wish[axis] * off[axis] >= 0.0
+             || (to[axis] * off[axis] > 0.0 && fabs(to[axis]) >= reach)
+             || fabs(off[along]) >= reach || fabs(off[along] + step[along]) >= reach)
+            {
+                continue;
+            }
+
+            ends[0] = (off[along] >= 0.0 ? 1.0 : -1.0) * (reach + SLIDE_CLEAR);
+            ends[1] = -ends[0];
+
+            if (fabs(to[along]) >= reach)
+            {
+                ends[0] = to[along] >= 0.0 ? SDL_min(to[along], reach + SLIDE_CLEAR)
+                        : SDL_max(to[along], -reach - SLIDE_CLEAR);
+                ends[1] = ends[0];
+            }
+
+            for (k = 0; k < 2; ++k)
+            {
+                double x = along == 0 ? blocks[i].at.x + ends[k] : pose.x;
+                double y = along == 1 ? blocks[i].at.y + ends[k] : pose.y;
+
+                if (!Overlaps(blocks, count, x, y))
+                {
+                    double left = ends[k] - now[along];
+                    k_vec2_t end = { x, y };
+                    double most = K_Graph_DropDistance(end, pose.floor, SLIDE_DROP) < SLIDE_DROP
+                                ? SLIDE_SLOW : tuning.max_speed;
+                    double speed = SDL_min(fabs(left), SDL_min(most,
+                                           sqrt(2.0 * tuning.braking * fabs(left))));
+
+                    *(along == 0 ? vx : vy) = left >= 0.0 ? speed : -speed;
+                    *(axis == 0 ? vx : vy) = axis == 0 ? body->momx : body->momy;
+                    return true;
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
 // The engine slides the player along walls but not along solid things
 // (P_SlideMove only traces lines): against one it stops dead. So the
 // player goes round them as round a pillar: near one, the part of the
 // velocity toward it is turned along its side, the way the target lies, or
 // round the side the player is on if the target is straight past it (Doom
 // II MAP27: a leg grazing a skull pile's square stopped the player head
-// on, with nothing left to slide along).
-static void AvoidBlocks(const body_t *body, k_vec2_t target, double *vx, double *vy)
+// on, with nothing left to slide along). Up against one, along its side
+// (SlideRound). Returns whether one is near with a drop beside (SLIDE_DROP).
+static boolean AvoidBlocks(const body_t *body, k_vec2_t target, double *vx, double *vy)
 {
-    const k_map_t *map = K_Map_Get();
     k_vec2_t at = { body->x, body->y };
     k_vec2_t min = { at.x - AVOID_BLOCK_DISTANCE, at.y - AVOID_BLOCK_DISTANCE };
     k_vec2_t max = { at.x + AVOID_BLOCK_DISTANCE, at.y + AVOID_BLOCK_DISTANCE };
-    int blocks[MAX_AVOID_BLOCKS];
-    int count = K_Map_BlocksNear(min, max, blocks, MAX_AVOID_BLOCKS);
+    k_block_t blocks[MAX_AVOID_BLOCKS];
+    int count = K_Map_SolidsNear(min, max, blocks, MAX_AVOID_BLOCKS);
     int i;
+
+    boolean drop = count > 0 && body->onground
+                && K_Graph_DropDistance(at, body->floor, SLIDE_DROP) < SLIDE_DROP;
+
+    if (SlideRound(body, blocks, count, target, vx, vy))
+    {
+        return drop;
+    }
 
     for (i = 0; i < count; ++i)
     {
-        const k_block_t *block = &map->blocks[blocks[i]];
+        const k_block_t *block = &blocks[i];
         double dx = at.x - SDL_max(block->at.x - block->radius,
                                    SDL_min(block->at.x + block->radius, at.x));
         double dy = at.y - SDL_max(block->at.y - block->radius,
@@ -1568,6 +1681,8 @@ static void AvoidBlocks(const body_t *body, k_vec2_t target, double *vx, double 
             *vy += ay * AVOID_PUSH;
         }
     }
+
+    return drop;
 }
 
 static int RouteNeighbor(int cell);
@@ -2064,7 +2179,7 @@ static void SteerAlongRoute(const body_t *body, k_command_t *command)
         vx = (steer_to.x - at.x) / toward * speed;
         vy = (steer_to.y - at.y) / toward * speed;
         AvoidWalls(body, &vx, &vy);
-        AvoidBlocks(body, steer_to, &vx, &vy);
+        steady |= AvoidBlocks(body, steer_to, &vx, &vy);
         Steer(body, vx, vy, face, steady, view, command);
     }
     else

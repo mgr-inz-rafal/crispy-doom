@@ -206,6 +206,11 @@ int K_Combat_HardFight(void);
 // (k_items.h: escape).
 int K_Combat_Boss(void);
 
+// Whether there is a spider mastermind to run past rather than fight
+// (k_combat.c: PAST_REACH): the brain breaks off the fight for it
+// (K_Combat_Escape), and fetches nothing that is not nearly on the way.
+int K_Combat_RunPast(void);
+
 // Whether the player is invulnerable for long enough to chase a boss:
 // combat closes in on one in sight, never keeping it off, and the brain goes
 // after it out of sight. Once not, the boss is kept off and hidden from

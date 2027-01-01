@@ -212,6 +212,11 @@ int K_Map_CellBlock(int cell);
 // to max_found. Returns how many.
 int K_Map_BlocksNear(k_vec2_t min, k_vec2_t max, int *found, int max_found);
 
+// The solid things but monsters whose squares reach into the box from min to
+// max, where they are now - a barrel a blast has shoved aside as well, which
+// no block stands for any more. Up to max_found; returns how many.
+int K_Map_SolidsNear(k_vec2_t min, k_vec2_t max, k_block_t *found, int max_found);
+
 // The local player's position and facing. Returns 0 when not in a level.
 int K_Map_GetPlayer(k_pose_t *pose);
 

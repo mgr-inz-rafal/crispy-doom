@@ -178,6 +178,7 @@ extern void A_VileAttack();
 extern void A_BspiAttack();
 extern void A_SPosAttack();
 extern void A_CyberAttack();
+extern void A_Explode();
 
 // Monsters further off are not sight-checked: far beyond any target.
 #define SIGHT_REACH 2048.0
@@ -1147,6 +1148,18 @@ extern void A_CyberAttack();
 #define BARREL_MARGIN 4.0
 #define MAX_BARRELS 256
 
+// A barrel in the way with nothing but rockets left, no clear shot at it: a
+// rocket past it, to burst within SPLASH_REACH of one of its chain, SafeBurst
+// off the player - looked for up to SPLASH_TURN degrees either side of it,
+// each SPLASH_STEP (Doom II MAP23: the barrels before the exit lie in a niche
+// beside a doorway; a bullet gets past its frame, a rocket, 22 wide, does
+// not, and the bot aimed at them for minutes and never fired).
+#define SPLASH_REACH 96.0
+#define SPLASH_TURN 40
+#define SPLASH_STEP 2
+#define SPLASH_FAR 1024.0
+#define SPLASH_TICS 8
+
 // A barrel a monster's shot has hit already (less than BARREL_HEALTH left)
 // is primed: the next hit sets it off (the user, E1M5: an imp's fireballs
 // hit one twice in a doorway, the bot passing beside it, and it went off at
@@ -1209,8 +1222,24 @@ extern void A_CyberAttack();
 #define MINE_BARRELS 6
 #define MINE_AHEAD 384.0
 #define MINE_TICS (TICRATE / 2)
-#define MINE_BLOWS 80.0             // a monster nearer than this is fought
+#define MINE_BLOWS 80.0             // a monster nearer than this, on the way, is fought
+// Nor one the player, running on at MINE_RUN units a tic, is out of reach of
+// by the time it goes off, or as far from as it would get turning back at
+// MINE_TURN (stopped beside one 15 tics before it blew up, it was caught
+// by the chain behind).
+#define MINE_RUN 12.0
+#define MINE_TURN 6.0
 #define MINE_THICK 256.0            // an item is among them (K_Combat_ThickWithBarrels)
+
+// A spider mastermind the level does not need dead is run past, not fought,
+// unless with the BFG and PAST_CELLS (Doom II MAP23: 3000 health, and in the
+// open its bullets take 25 to 40 health a second, at any distance; the bot
+// began a fight at 512 off, backed away, broke it off, walked on and began
+// again, for 20 to 60 s, where the run past it took 3): awake, within
+// PAST_REACH, in sight now or within PAST_LINGER. Shot at on the way.
+#define PAST_REACH 2048.0
+#define PAST_CELLS 200
+#define PAST_LINGER (3 * TICRATE)
 
 // In battle, a spot within BLAST_SAFE of a barrel scores less: a monster's
 // shot may set it off (the user: hit hard by a barrel a monster shot).
@@ -1958,11 +1987,15 @@ static int num_barrels;
 static boolean chain_near[MAX_BARRELS];     // per chain (its first barrel)
 static boolean minefield;                   // running on through barrels
 static int mine_until;                      // (MINE_BARRELS), till then
+static int past_until;                      // run past a spider mastermind, till then
 static int blast_tic;                       // when a barrel last blew up
                                             // within reach of the player
 
 static const mobj_t *barrel_mo;             // the barrel shot at, NULL if none
 static int barrel_target = -1;              // its index this tic
+static boolean splash;                      // a rocket past it (SPLASH_REACH),
+static k_vec2_t splash_at;                  // to burst there
+static int splash_tic;
 static barrelwhy_t barrel_why;
 static int barrel_health;                   // its health last tic
 static int barrel_misses;                   // shots that took none of it
@@ -4651,17 +4684,22 @@ static void CountMisses(const player_t *player)
     // of them: left alone a while.
     if (barrel_mo != NULL)
     {
-        int health = 0, i;
+        const weapon_t *weapon = WeaponOf(player->readyweapon);
+        k_vec2_t me = { ToMap(player->mo->x), ToMap(player->mo->y) };
+        int health = 0, flying = 0, i;
 
         for (i = 0; i < num_barrels; ++i)
         {
             if (barrels[i].mo == barrel_mo && barrels[i].live)
             {
                 health = barrel_mo->health;
+                flying = weapon != NULL ? InFlight(weapon, Distance(me, barrels[i].at)) : 0;
             }
         }
 
-        if (fired && health > 0 && health >= barrel_health && ++barrel_misses >= BARREL_MISSES)
+        // Nor one of the plasma rifle's still on its way.
+        if (fired && health > 0 && health >= barrel_health
+         && ++barrel_misses >= BARREL_MISSES + flying)
         {
             K_Log(K_LOG_COMBAT, K_LOG_INFO, "the barrel at (%.0f,%.0f) seems out of reach of "
                   "the shots - %d without a hit; left alone for %d s", status.barrel_at.x,
@@ -6323,6 +6361,8 @@ static boolean TrapBarrel(const barrel_t *barrel, k_vec2_t me)
 
 static void DropBarrel(void)
 {
+    splash = false;
+    splash_tic = -SPLASH_TICS;
     barrel_mo = NULL;
     barrel_target = -1;
     barrel_why = BARREL_NONE;
@@ -6374,6 +6414,37 @@ static k_vec2_t RouteAhead(k_vec2_t me, double ahead)
     }
 
     return a;
+}
+
+// Each tic: whether there is a spider mastermind to run past (PAST_REACH).
+static void UpdatePast(const player_t *player)
+{
+    boolean was = leveltime < past_until;
+    int i;
+
+    if (K_Combat_Invulnerable() || needed == MT_SPIDER
+     || (player->weaponowned[wp_bfg] && player->ammo[am_cell] >= PAST_CELLS))
+    {
+        past_until = 0;
+        return;
+    }
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        if (monsters[i].type == MT_SPIDER && monsters[i].awake && monsters[i].visible
+         && monsters[i].distance < PAST_REACH
+         && monster_mobjs[i] != giants_mo[0] && monster_mobjs[i] != giants_mo[1])
+        {
+            if (!was)
+            {
+                K_Log(K_LOG_COMBAT, K_LOG_INFO, "the %s, %.0f units off - run past, not fought",
+                      monsters[i].name, monsters[i].distance);
+            }
+
+            past_until = leveltime + PAST_LINGER;
+            return;
+        }
+    }
 }
 
 // Each tic: whether the player is among barrels, to run on (MINE_BARRELS).
@@ -8016,6 +8087,31 @@ static boolean OnIsland(int cell)
 }
 
 static boolean RocketFlying(const player_t *player);
+static int TicsUntil(const mobj_t *mo, actionf_v action);
+static void UpdateSplash(const player_t *player, k_vec2_t me);
+
+// Running on through barrels, or past a spider mastermind: whether an awake
+// monster within MINE_BLOWS stands on the way on. One beside or behind is
+// left there: turning on it for a third of a second and running on, over
+// and over, backed the player into the barrels (Doom II MAP23, five hell
+// knights round the teleporter's landing).
+static boolean BlowsAhead(k_vec2_t me)
+{
+    k_vec2_t ahead = RouteAhead(me, MINE_BLOWS * 0.5);
+    int i;
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        if (monsters[i].awake && monsters[i].distance < MINE_BLOWS
+         && Kind(monsters[i].type)->cost > 0.0
+         && Distance(monsters[i].at, ahead) < monsters[i].distance)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 // Whether an awake monster is within reach: no run for an item (escape)
 // turns away from it, it would only strike the player from behind.
@@ -8074,7 +8170,10 @@ static void UpdateBattle(const player_t *player)
     // the burst.
     // Among barrels, only one in arm's reach, in the way, stops the player
     // (MINE_BARRELS).
-    flee = escape && !BlowsNear(minefield ? MINE_BLOWS : battle ? KEEP_AWAY : CLOSE_REACH)
+    flee = escape
+        && !(minefield || leveltime < past_until
+             ? BlowsAhead((k_vec2_t) { ToMap(player->mo->x), ToMap(player->mo->y) })
+             : BlowsNear(battle ? KEEP_AWAY : CLOSE_REACH))
         && !(battle && RocketFlying(player));
     fight = (WorthFighting() || avoid >= 0 || bfg_pending || giants_spotted) && !flee && !burning
          && !island;
@@ -8848,12 +8947,19 @@ static void UpdateDodge(const player_t *player)
     blast = PendingBlast(player);
     primed = blast < 0 && !minefield ? PrimedNear(player) : -1;
 
-    // Among barrels: on, but not nearer to one going off.
-    if (blast >= 0 && minefield
-     && AxisDistance(RouteAhead(me, MOVE_LOOK), barrels[blast].at)
-        >= AxisDistance(me, barrels[blast].at))
+    // Among barrels: on, but not nearer to one going off - where the player
+    // is when it does is what counts (MINE_RUN).
+    if (blast >= 0 && minefield)
     {
-        blast = -1;
+        double off = AxisDistance(me, barrels[blast].at);
+        int tics = SDL_max(TicsUntil(barrels[blast].mo, (actionf_v) A_Explode), 0);
+
+        if (AxisDistance(RouteAhead(me, MOVE_LOOK), barrels[blast].at) >= off
+         || AxisDistance(RouteAhead(me, tics * MINE_RUN), barrels[blast].at)
+            >= SDL_min(BLAST_SAFE, off + tics * MINE_TURN))
+        {
+            blast = -1;
+        }
     }
 
     blow = blast < 0 && primed < 0 ? BlowFrom(player) : -1;
@@ -10075,6 +10181,7 @@ static boolean DuckThreat(const player_t *player, duckfrom_t *from)
         if (mo->target != player->mo || mo->state == NULL || !attack_states[mo->state - states]
          || (mo->type != MT_VILE && mo->type != MT_BABY && mo->type != MT_SPIDER
              && mo->type != MT_CYBORG)
+         || (mo->type == MT_SPIDER && escape && leveltime < past_until)
          || monsters[i].distance > SIGHT_REACH || !K_Sight_Things(mo, player->mo))
         {
             continue;
@@ -11429,6 +11536,7 @@ void K_Combat_Reset(void)
     primed_tics = 0;
     minefield = false;
     mine_until = 0;
+    past_until = 0;
     blast_tic = 0;
     shot_mo = NULL;
     shot_tic = -1;
@@ -11565,11 +11673,13 @@ void K_Combat_Tick(int driving)
         UpdateBlocker(me);
         UpdateMinefield(me);
         UpdateGiants(player);
+        UpdatePast(player);
         UpdateVolley(player);
         ChooseTarget(player);
         CountMisses(player);
         ChooseWeapon(player);
         ChooseBarrel(player);
+        UpdateSplash(player, me);
         UpdateExposers();
         UpdateAvoid();
         UpdatePeek(player);
@@ -11736,7 +11846,7 @@ int K_Combat_Aim(int tic, double *angle)
 
     if (!held)
     {
-        at = barrel_target >= 0 ? barrels[barrel_target].at : TargetAt(tic);
+        at = barrel_target < 0 ? TargetAt(tic) : splash ? splash_at : barrels[barrel_target].at;
     }
 
     if (!held && barrel_target < 0 && K_Salt_Enabled())
@@ -12025,6 +12135,159 @@ static void Pressed(const player_t *player, const weapon_t *weapon, const mobj_t
     }
 }
 
+// Where a rocket fired along the angle, level, would burst: at a wall, a
+// barrel or a monster, its box against it. Returns how far it flies.
+static double RocketBurst(const player_t *player, k_vec2_t from, double angle, k_vec2_t *at)
+{
+    double ux = cos(angle), uy = sin(angle);
+    double spawn = ToMap(player->mo->z) + MISSILE_SPAWN;
+    double wide = ROCKET_RADIUS * (fabs(ux) + fabs(uy));
+    double far = 16.0;
+    int i, side;
+    boolean clear = true;
+
+    while (clear && far < SPLASH_FAR)
+    {
+        for (side = -1; side <= 1; side += 2)
+        {
+            double ox = from.x - uy * wide * side, oy = from.y + ux * wide * side;
+
+            clear &= K_Sight_Aim(ox, oy, spawn + 4.0, ox + ux * (far + 8.0),
+                                 oy + uy * (far + 8.0), spawn, spawn + 8.0) != 0;
+        }
+
+        far += clear ? 8.0 : 0.0;
+    }
+
+    for (i = 0; i < num_barrels + num_monsters; ++i)
+    {
+        k_vec2_t there = i < num_barrels ? barrels[i].at : monsters[i - num_barrels].at;
+        double radius = (i < num_barrels ? BARREL_RADIUS : monsters[i - num_barrels].radius)
+                      + ROCKET_RADIUS;
+        double along = (there.x - from.x) * ux + (there.y - from.y) * uy;
+        double across = fabs((there.y - from.y) * ux - (there.x - from.x) * uy);
+
+        if (along > 0.0 && across < radius * (fabs(ux) + fabs(uy)))
+        {
+            far = SDL_min(far, SDL_max(along - radius, 0.0));
+        }
+    }
+
+    at->x = from.x + ux * far;
+    at->y = from.y + uy * far;
+    return far;
+}
+
+// Whether a rocket fired along the angle sets off the chain from afar
+// (SPLASH_REACH) - and, should the engine's autoaim turn it aside at a barrel
+// (P_SpawnPlayerMissile: 5.6 degrees either way), none the nearer.
+static boolean SplashClear(const player_t *player, k_vec2_t from, double angle, int chain,
+                           k_vec2_t *at)
+{
+    double safe = SafeBurst(player, NULL), turned = 5.625 * K_PI / 180.0;
+    int i, side;
+
+    RocketBurst(player, from, angle, at);
+
+    if (AxisDistance(from, *at) < safe)
+    {
+        return false;
+    }
+
+    for (i = 0; i < num_barrels; ++i)
+    {
+        double off = atan2(barrels[i].at.y - from.y, barrels[i].at.x - from.x);
+        double half = atan2(BARREL_RADIUS * 1.5, SDL_max(Distance(from, barrels[i].at), 1.0));
+
+        for (side = -1; barrels[i].live && side <= 1; side += 2)
+        {
+            k_vec2_t aside;
+
+            if (fabs(Wrap(angle + side * turned - off)) < half)
+            {
+                RocketBurst(player, from, angle + side * turned, &aside);
+
+                if (AxisDistance(from, aside) < safe)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+
+    for (i = 0; i < num_barrels; ++i)
+    {
+        if (barrels[i].live && barrels[i].chain == chain
+         && AxisDistance(*at, barrels[i].at) < SPLASH_REACH
+         && K_Sight_Check(at->x, at->y, ToMap(player->mo->z) + MISSILE_SPAWN, barrels[i].at.x,
+                          barrels[i].at.y, barrels[i].z, barrels[i].z + BARREL_HEIGHT))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Each tic, the barrel chosen: whether one in the way is to be set off by a
+// rocket past it (SPLASH_REACH), and where that goes, the nearest way to it.
+// Only with nothing else to pop it. Too close for a rocket at the barrel
+// itself (PopWeapon: none) is no matter: this one bursts farther off.
+static void UpdateSplash(const player_t *player, k_vec2_t me)
+{
+    const barrel_t *barrel = barrel_target >= 0 ? &barrels[barrel_target] : NULL;
+    const weapon_t *pop = NULL;
+    double toward, distance;
+    boolean was = splash;
+    int k;
+
+    if (barrel == NULL || barrel_why != BARREL_BLOCKING
+     || !CanFire(player, WeaponOf(wp_missile)) || SoulNear())
+    {
+        splash = false;
+        return;
+    }
+
+    distance = Distance(me, barrel->at);
+    pop = PopWeapon(player, distance);
+
+    if (pop != NULL && pop->weapon != wp_missile)
+    {
+        splash = false;
+        return;
+    }
+
+    if (leveltime - splash_tic < SPLASH_TICS)
+    {
+        return;
+    }
+
+    splash_tic = leveltime;
+    toward = atan2(barrel->at.y - me.y, barrel->at.x - me.x);
+    splash = false;
+
+    if (pop != NULL && RocketClear(player, me, toward, distance, BARREL_RADIUS,
+                                   distance - BARREL_RADIUS - ROCKET_RADIUS,
+                                   barrel->z + BARREL_HEIGHT * 0.5, NULL))
+    {
+        return;
+    }
+
+    for (k = 0; k <= 2 * SPLASH_TURN / SPLASH_STEP && !splash; ++k)
+    {
+        double turn = (k + 1) / 2 * SPLASH_STEP * (k % 2 ? 1.0 : -1.0) * K_PI / 180.0;
+
+        splash = SplashClear(player, me, toward + turn, barrel->chain, &splash_at);
+    }
+
+    if (splash && !was)
+    {
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, "nothing but rockets left, no clear shot at the barrel at "
+              "(%.0f,%.0f) - one past it, to burst at (%.0f,%.0f), %.0f units off", barrel->at.x,
+              barrel->at.y, splash_at.x, splash_at.y, AxisDistance(me, splash_at));
+    }
+}
+
 // Firing at the barrel shot at: with the weapon in hand, or, at one in the
 // way, one that pops it. Pistol and chaingun only from the ready state, so
 // the bullet goes straight. Not where the shot leaves from (ShotLeaves)
@@ -12034,15 +12297,25 @@ static void FireAtBarrel(const player_t *player, const k_pose_t *pose, int tic,
 {
     const barrel_t *barrel = &barrels[barrel_target];
     const weapon_t *weapon = WeaponOf(player->readyweapon);
+    const weapon_t *pop = NULL;
     k_vec2_t from = { pose->x, pose->y };
     double distance = SDL_max(Distance(from, barrel->at), 1.0);
     k_vec2_t leaves;
     double facing, tolerance, leaves_facing;
 
-    if (barrel_why == BARREL_BLOCKING && !CanPop(player, weapon, distance))
+    // One in the way: a gun first. A rocket is held back near the player's own
+    // walls and barrels (Doom II MAP23: aimed at the barrel before the exit
+    // with the rocket launcher in hand, for 6 minutes, never fired).
+    if (barrel_why == BARREL_BLOCKING)
     {
-        const weapon_t *pop = PopWeapon(player, distance);
+        pop = splash ? WeaponOf(wp_missile) : PopWeapon(player, distance);
+    }
 
+    if (barrel_why == BARREL_BLOCKING && !(splash && weapon == pop)
+     && (!CanPop(player, weapon, distance)
+         || (pop != NULL && pop != weapon
+             && (weapon->weapon == wp_missile || (weapon->flies && !pop->flies)))))
+    {
         if (pop != NULL && player->pendingweapon == wp_nochange
          && leveltime - last_switch >= SWITCH_TICS)
         {
@@ -12063,6 +12336,25 @@ static void FireAtBarrel(const player_t *player, const k_pose_t *pose, int tic,
 
     facing = pose->angle + command->turn / ANGLETURN_PER_RADIAN;
     tolerance = SDL_max(atan2(BARREL_RADIUS * AIM_SHARE, distance), MIN_TOLERANCE);
+
+    // A rocket past it.
+    if (splash && weapon->weapon == wp_missile)
+    {
+        k_vec2_t burst;
+
+        if (WeaponReady(player) && !player->attackdown && !RocketFlying(player)
+         && fabs(Wrap(atan2(splash_at.y - from.y, splash_at.x - from.x) - facing)) <= tolerance
+         && !ChainNearAt(barrel->chain, from, player->mo)
+         && SplashClear(player, from, facing, barrel->chain, &burst)
+         && !BarrelAtRisk(player, from, facing, weapon, burst, true))
+        {
+            command->attack = 1;
+            Pressed(player, weapon, barrel->mo, splash_at, tic);
+        }
+
+        return;
+    }
+
     ShotLeaves(pose, weapon, barrel->at, &leaves, &leaves_facing);
 
     if (fabs(Wrap(atan2(barrel->at.y - from.y, barrel->at.x - from.x) - facing)) > tolerance
@@ -12703,6 +12995,11 @@ void K_Combat_ShootBarrel(int on, double x, double y)
     blocking_wanted = on != 0;
     blocking_at.x = x;
     blocking_at.y = y;
+}
+
+int K_Combat_RunPast(void)
+{
+    return leveltime < past_until;
 }
 
 int K_Combat_AmongBarrels(void)
