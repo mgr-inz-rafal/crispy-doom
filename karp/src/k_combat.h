@@ -269,6 +269,16 @@ int K_Combat_AmongBarrels(void);
 // to set them off: nothing there is worth a detour.
 int K_Combat_ThickWithBarrels(double x, double y);
 
+// Two giants the player sets on each other (k_combat.c: GIANT_*): whether
+// there are any; the spots to do it from, best first, with what each costs
+// (in units walked), where combat finds none to walk to straight - none
+// otherwise, and the count returned; how far the nearer of the two is from
+// (x, y); and no way to any of the spots, the two fought as any.
+int K_Combat_Giants(void);
+int K_Combat_GiantSpots(const k_vec2_t **spots, const double **costs);
+double K_Combat_GiantDistance(double x, double y);
+void K_Combat_NoGiantSpot(void);
+
 // After nav built the command: brings up the weapon wanted, and fires if,
 // after the command's turn, the player faces the target, and the shot is
 // safe both from there and from where it leaves the weapon. Leaves alone a

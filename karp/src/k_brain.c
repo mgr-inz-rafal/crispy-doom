@@ -842,6 +842,8 @@ typedef struct
                                 // way when added (K_Brain_Activity)
     boolean fallback;           // GOAL_GOTO: falling back to a safe area out
                                 // of a fight going badly (FALL_LOSS)
+    boolean giants;             // a fallback to where two giants are set on
+                                // each other from (ConsiderGiants)
     boolean resting;            // and there, hurt, resting (REST_QUIET): wait
                                 // counts the tics, quiet those in a row quiet
     boolean way_back;           // GOAL_TRIGGER: opening the way back from
@@ -1001,6 +1003,13 @@ static int through_stamp;
 // and when falling back may be looked at again.
 static int health_ring[FALL_TICS];
 static int fall_again;
+
+// When two giants to set on each other are looked at again (ConsiderGiants);
+// and how near to either of them nothing is gone for meanwhile (Doom II
+// MAP20: hurt, off to the soulsphere, which lies between the two).
+#define GIANT_KEEP 448.0
+static int giants_again;
+
 static candidate_t fix_candidates[MAX_CANDIDATES];
 static int fix_order[MAX_CANDIDATES];       // least way through them first
 static double fix_least[MAX_CANDIDATES];    // the least way through each
@@ -1152,7 +1161,8 @@ static void GoalName(const goal_t *goal, char *buf, int len)
             break;
 
         default:
-            M_snprintf(buf, len, "%s (%.0f, %.0f)", goal->fallback ? "FALL BACK TO"
+            M_snprintf(buf, len, "%s (%.0f, %.0f)", goal->giants ? "SET GIANTS ON EACH OTHER FROM"
+                       : goal->fallback ? "FALL BACK TO"
                        : goal->wander ? "WANDER TO" : "GO TO", goal->point.x, goal->point.y);
             break;
     }
@@ -5952,6 +5962,7 @@ static boolean ConsiderItems(goal_t *goal)
          || distance > reach
          || leveltime < item_skip[i] || IsFailed(GOAL_ITEM, i) || OnChain(i)
          || (!critical && K_Combat_ThickWithBarrels(item->at.x, item->at.y))
+         || K_Combat_GiantDistance(item->at.x, item->at.y) < GIANT_KEEP
          || (fighting && !item->urgent)
          || (detour_at >= 0 && !stacking && !GoesFirst(item, critical))
          || (stacking && lives_only && !(detour_at >= 0 && GoesFirst(item, critical))
@@ -6540,6 +6551,7 @@ static boolean ConsiderPlaces(goal_t *goal)
 
         if (place->tries >= PLACE_TRIES || leveltime < place->skip || leveltime < place->later
          || K_Combat_ThickWithBarrels(place->spot.x, place->spot.y)
+         || K_Combat_GiantDistance(place->spot.x, place->spot.y) < GIANT_KEEP
          || boss || PlaceDone(i))
         {
             continue;
@@ -7217,7 +7229,8 @@ static void UpdateEscape(void)
     if (FallingBack() >= 0 && !K_Combat_Invulnerable())
     {
         dashing = -1;
-        K_Combat_Escape("falling back to a safe area");
+        K_Combat_Escape(goals[FallingBack()].giants ? "two giants to set on each other"
+                        : "falling back to a safe area");
         return;
     }
 
@@ -8046,7 +8059,7 @@ static boolean ConsiderFallBack(void)
 
     if (!K_Combat_GetStatus()->battle || K_Combat_GetStatus()->holding
      || leveltime < fall_again || depth >= MAX_GOALS - 1 || K_Combat_Invulnerable()
-     || FallingBack() >= 0 || !K_Map_GetPlayer(&player)
+     || FallingBack() >= 0 || K_Combat_Giants() || !K_Map_GetPlayer(&player)
      || (here = K_Area_Of(player.cell)) < 0 || K_Area_Safe(here))
     {
         return false;
@@ -8141,6 +8154,96 @@ static boolean ConsiderFallBack(void)
     return true;
 }
 
+// Whether a route keeps GIANT_BERTH off the two giants.
+#define GIANT_BERTH 192.0
+
+static boolean PastGiants(const k_path_t *path)
+{
+    int i, s;
+
+    for (i = 1; i < path->num_points; ++i)
+    {
+        k_vec2_t a = path->points[i - 1], b = path->points[i];
+        double length = sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+        int steps = path->legs[i] == K_LEG_TELEPORT ? 1 : 1 + (int) (length / 64.0);
+
+        for (s = 1; s <= steps; ++s)
+        {
+            if (K_Combat_GiantDistance(a.x + (b.x - a.x) * s / steps, a.y + (b.y - a.y) * s / steps)
+                < GIANT_BERTH)
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// Two giants to set on each other, with no spot to do it from in a straight
+// walk (K_Combat_GiantSpots): off to the cheapest there is a way to, past
+// neither of them; over once one can be walked to straight. Returns true if
+// the goal was added or is over.
+static boolean ConsiderGiants(void)
+{
+    const k_vec2_t *spots;
+    const double *costs;
+    int count = K_Combat_GiantSpots(&spots, &costs);
+    int back = FallingBack(), best = -1, k;
+    double best_cost = 0.0;
+    k_pose_t player;
+    k_vec2_t start;
+    goal_t *goal;
+
+    if (back >= 0)
+    {
+        if (goals[back].giants && count == 0 && back == depth - 1)
+        {
+            DoneGoal(K_Combat_Giants() ? "a spot within a walk now" : "no longer needed");
+            return true;
+        }
+
+        return false;
+    }
+
+    if (count == 0 || depth >= MAX_GOALS - 1 || leveltime < giants_again
+     || !K_Map_GetPlayer(&player) || !player.onground)
+    {
+        return false;
+    }
+
+    giants_again = leveltime + TICRATE;
+    start.x = player.x;
+    start.y = player.y;
+
+    for (k = 0; k < count; ++k)
+    {
+        K_Path_Find(&probe, start, player.cell, spots[k]);
+
+        if (probe.result == K_PATH_FOUND && !PastGiants(&probe)
+         && (best < 0 || probe.length + probe.wait * WAIT_WAY + costs[k] < best_cost))
+        {
+            best = k;
+            best_cost = probe.length + probe.wait * WAIT_WAY + costs[k];
+        }
+    }
+
+    if (best < 0)
+    {
+        K_Combat_NoGiantSpot();
+        return false;
+    }
+
+    goal = Push(GOAL_GOTO, -1);
+    goal->point = spots[best];
+    goal->fallback = true;
+    goal->giants = true;
+    K_Log(K_LOG_BRAIN, K_LOG_INFO, "added SET GIANTS ON EACH OTHER FROM (%.0f, %.0f) - no spot "
+          "within a walk, %.0f units' worth of way", goal->point.x, goal->point.y, best_cost);
+    PlanGoal(goal);
+    return true;
+}
+
 static const k_item_t *FirstInReach(k_vec2_t at);
 
 // Fallen back, and there: with health not OK, and nothing to go for first
@@ -8153,7 +8256,7 @@ static void FallenBack(goal_t *goal)
     k_vec2_t at;
     char name[64], how[96];
 
-    if (health == K_NEED_OK || !K_Map_GetPlayer(&player))
+    if (health == K_NEED_OK || goal->giants || !K_Map_GetPlayer(&player))
     {
         DoneGoal("arrived");
         return;
@@ -8635,6 +8738,7 @@ void K_Brain_Reset(void)
     }
 
     fall_again = 0;
+    giants_again = 0;
 }
 
 void K_Brain_RequestGoto(double x, double y)
@@ -8928,7 +9032,7 @@ void K_Brain_Tick(void)
     // Nor a detour from a floor that sinks under it: on while it is high enough.
     if (!jumping && !(goal->planned && OnSinkingFloor())
      && (BreakSlowLoop() || DoneIfOpen(goal) || ConsiderHeldUp(goal) || ConsiderChase()
-      || ConsiderFallBack() || ConsiderWayBack(goal) || ConsiderTelefrag(goal)
+      || ConsiderGiants() || ConsiderFallBack() || ConsiderWayBack(goal) || ConsiderTelefrag(goal)
       || ConsiderItems(goal) || ConsiderCrush(goal) || ConsiderPlaces(goal)
       || ConsiderChained(goal)))
     {

@@ -3966,12 +3966,27 @@ static void Settle(const k_pose_t *pose)
     settle_tics = 0;
 }
 
+// Whether the player is past the touchdown of the jump it is on, on the floor
+// it lands on, in a cell off the route (Doom II MAP20: off the lift, round the
+// corner onto the ring, 9 units of gap; run on along the jump's line into the
+// outer wall, and along that, a unit a tic, in the Cyberdemon's sight).
+static boolean PastTouchdown(const k_pose_t *pose, k_vec2_t at)
+{
+    k_vec2_t from = path.points[status.target - 1], to = path.points[status.target];
+    double dx = to.x - from.x, dy = to.y - from.y;
+
+    return pose->onground
+        && fabs(pose->floor - CellFloor(path.cells[path.leg_cells[status.target - 1]])) <= 1.0
+        && (at.x - to.x) * dx + (at.y - to.y) * dy > 0.0;
+}
+
 // A jump's run-up, takeoff, landing and stop, in the log. Off the ground
 // over a floor more than a step below the run-up's is the takeoff; a step
 // down on the way is still the run-up (Doom II MAP20: the walkway down to
 // the edge). Touching down ends the flight: the target moves on, and the
 // player stops first. A step across a gap narrower than the player never
-// leaves the ground: it ends when the target moves past the touchdown.
+// leaves the ground: it ends when the target moves past the touchdown,
+// or the player is past that (PastTouchdown).
 static void TrackJump(const k_pose_t *pose, k_vec2_t at)
 {
     // Waiting for a lift to bring the jump back is no part of it.
@@ -3998,6 +4013,21 @@ static void TrackJump(const k_pose_t *pose, k_vec2_t at)
         case JUMP_RUNUP:
             if (!OnJump(status.target))
             {
+                Settle(pose);
+            }
+            else if (PastTouchdown(pose, at))
+            {
+                int index = LegJumpIndex(status.target - 1);
+
+                K_Log(K_LOG_NAV, K_LOG_INFO, "over the gap at (%.0f,%.0f), past (%.0f,%.0f)",
+                      at.x, at.y, path.points[status.target].x, path.points[status.target].y);
+
+                if (index >= 0)
+                {
+                    K_Jump_Landed(index);
+                }
+
+                ++status.target;
                 Settle(pose);
             }
             else if (pose->onground)

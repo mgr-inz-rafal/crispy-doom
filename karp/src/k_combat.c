@@ -787,6 +787,57 @@ extern void A_CyberAttack();
 
 // Monsters fighting another, logged as left alone, at most at once.
 #define MAX_INFIGHT 16
+
+// Two giants set on each other (the user, Doom II MAP20: the spider
+// mastermind and the Cyberdemon "almost kill themselves"): two of the kinds
+// that cost HARD_ONE, not of one kind, no arch-vile (none turns on one),
+// within GIANT_REACH, in sight of each other, awake or not (a shot at one
+// asleep spoils it as well). A monster hurt turns on who hurt it, but not for
+// a while after a shot of the player's (P_DamageMobj: threshold) - so neither
+// is shot at, and the player walks,
+// no more than GIANT_WALK, to where the shots of one at it go through the
+// other: a gunman's rather than rockets (GIANT_ROCKETS further), they stray
+// GIANT_SPREAD degrees and hit at once; each degree off the line counts
+// GIANT_DEGREE further, and each unit nearer than GIANT_NEAR GIANT_CLOSE.
+// Once they fight, out of it: a spot seen by one counts GIANT_SEEN further, one within
+// GIANT_CLEAR degrees of its line of fire GIANT_LINE - and the route waits
+// until one is dead. Given up for GIANT_SKIP when GIANT_MOST passes without a
+// fight, or GIANT_IDLE with neither hurt. To bait them no spot nearer to
+// either than GIANT_LEAST is stood at, nor one more than GIANT_LEVEL below
+// them: from there the one further off seldom sees the player, and rockets
+// burst on the edge between. With none to walk to, the brain is offered the
+// best few others, GIANT_APART from each other, to go to by lift, and no
+// shot is dodged off an edge (MAP20: down in the moat, all there was were
+// the stairs up to the Cyberdemon, 320 off it - jumped off and climbed
+// again at each rocket, out of the spider mastermind's sight most of the
+// time, till one hit; the ring round the moat, a lift up, is level with
+// both, and out of their reach). The one left is fought from
+// afar as a boss the level needs dead is (FoughtFar): hurt already, it would
+// shoot at the player all the way on.
+#define GIANT_REACH 1600.0
+#define GIANT_WALK 2400.0
+#define GIANT_STEP 64.0
+#define GIANT_ANGLES 72
+#define GIANT_SPREAD 12.0
+#define GIANT_DEGREE 10.0
+#define GIANT_ROCKETS 1500.0
+#define GIANT_NEAR 512.0
+#define GIANT_CLOSE 6.0
+#define GIANT_LEAST 448.0
+#define GIANT_LEVEL 24.0
+#define GIANT_APART 192.0
+#define MAX_GIANT_SPOTS 6
+#define GIANT_SEEN 300.0
+#define GIANT_CLEAR 30.0
+#define GIANT_LINE 1000.0
+#define GIANT_POINTS 64
+#define GIANT_REPLAN TICRATE
+#define GIANT_LINGER (2 * TICRATE)
+#define GIANT_MOST (40 * TICRATE)
+#define GIANT_IDLE (15 * TICRATE)
+#define GIANT_SKIP (60 * TICRATE)
+#define GIANT_NO_WAY (10 * TICRATE)
+#define GIANT_NONE 5
 #define BUNCHED 96.0
 #define ROCKET_SHARE 0.25
 #define ROCKET_ROOM 64.0
@@ -1827,6 +1878,28 @@ static int passed_until;
 
 // Monsters fighting another, logged as left alone (MAX_INFIGHT).
 static const mobj_t *infight_logged[MAX_INFIGHT];
+
+// The two giants to set on each other (GIANT_*), NULL if none: whether they
+// fight each other, when last seen to; the tics spent on it;
+// their health and when it last changed; the way to the spot to stand at.
+static const mobj_t *giants_mo[2];
+static boolean giants_fighting;
+static int giants_fought;
+static int giants_tics;
+static int giants_none;                 // looks for a spot in a row, none found
+static int giants_health;
+static int giants_health_tic;
+static int giants_skip_until;
+static int giants_plan_tic;
+static boolean giants_spotted;
+static k_vec2_t giants_points[GIANT_POINTS];
+static int giants_num_points;
+static int giants_next;
+static k_vec2_t giant_spots[MAX_GIANT_SPOTS];   // for the brain to go to,
+static double giant_costs[MAX_GIANT_SPOTS];     // and what each costs
+static int num_giant_spots;
+static const mobj_t *giant_left;        // the one left of them, and its kind
+static int giant_left_type;
 
 // The player's BFG ball whose spray is to come (BFG_HOLD), this tic: the way
 // it flew, where it is, whether it has burst; what the last BFG press was
@@ -3140,7 +3213,8 @@ static void LogSpray(const player_t *player)
 // cannot come, shot at on the way).
 static boolean FoughtFar(int type)
 {
-    return type == needed && (type == MT_CYBORG || type == MT_SPIDER);
+    return (type == needed || (giant_left != NULL && type == giant_left_type))
+        && (type == MT_CYBORG || type == MT_SPIDER);
 }
 
 // A tough monster with no bullets across a large room (LEAVE_REACH).
@@ -3570,6 +3644,12 @@ static boolean FoughtAsAny(int index)
 static boolean IgnoredTarget(int index)
 {
     int i;
+
+    // One of the two giants to set on each other (GIANT_*).
+    if (monster_mobjs[index] == giants_mo[0] || monster_mobjs[index] == giants_mo[1])
+    {
+        return true;
+    }
 
     if (monsters[index].distance < CLOSE_REACH)
     {
@@ -4228,7 +4308,7 @@ static int Avoided(void)
 // all while fighting; after AVOID_MOST, passed.
 static void UpdateAvoid(void)
 {
-    avoid = Avoided();
+    avoid = giants_spotted ? -1 : Avoided();
 
     if (avoid < 0 || !battle)
     {
@@ -6575,6 +6655,10 @@ static boolean IntoCrusher(k_vec2_t at)
     return !under && K_Graph_BoxUnderCrusher(at);
 }
 
+// Riding a lift, out of the way of what flies at the player: no step off
+// it (DodgeMissiles); its sector, -1 when not.
+static int riding_sector = -1;
+
 // Whether the player can step to a point: floor it can walk onto from the
 // floor it stands on, clear of walls, solid things and monsters, not within
 // `edge` of an edge it could slip off, and not a floor that hurts unless it
@@ -6595,6 +6679,11 @@ static boolean Steppable(k_vec2_t at, double floor, boolean hurts, double edge)
     }
 
     cell_floor = K_Map_CellFloor(cell);
+
+    if (riding_sector >= 0 && map->subsectors[map->cells[cell].subsector].sector != riding_sector)
+    {
+        return false;
+    }
 
     if (cell_floor > floor + MAX_CLIMB || cell_floor < floor - MAX_CLIMB
      || K_Graph_StepClearance(at, PLAYER_RADIUS + 1.0, standing_at) < PLAYER_RADIUS + 1.0
@@ -7693,8 +7782,9 @@ static int DodgeWay(const player_t *player, k_vec2_t velocity, boolean sidestep,
     }
 
     // Every way taking more than SOAK_COST: off an edge, if that weighs less
-    // (DROP_*). The route waits; once down, it is planned again from there.
-    if (best_cost > SOAK_COST)
+    // (DROP_*) - not from a spot two giants are set on each other from
+    // (GIANT_LEVEL). The route waits; once down, it is planned again from there.
+    if (best_cost > SOAK_COST && !giants_spotted && riding_sector < 0)
     {
         double drop_cost;
         int drop;
@@ -7779,6 +7869,10 @@ static void StartBattle(const player_t *player)
               monsters[avoid].name, monsters[avoid].distance,
               monster_mobjs[avoid] == blocker_mo && !LeftAlone(avoid)
               ? "it fights another in the way" : "beyond what the player holds");
+    }
+    else if (giants_spotted)
+    {
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, "two giants to set on each other - the route waits");
     }
     else
     {
@@ -7982,7 +8076,8 @@ static void UpdateBattle(const player_t *player)
     // (MINE_BARRELS).
     flee = escape && !BlowsNear(minefield ? MINE_BLOWS : battle ? KEEP_AWAY : CLOSE_REACH)
         && !(battle && RocketFlying(player));
-    fight = (WorthFighting() || avoid >= 0 || bfg_pending) && !flee && !burning && !island;
+    fight = (WorthFighting() || avoid >= 0 || bfg_pending || giants_spotted) && !flee && !burning
+         && !island;
     calm = fight ? 0 : calm + 1;
 
     if (!battle && fight && K_Nav_CanPause())
@@ -8644,7 +8739,9 @@ static void StopMissileDodge(void)
 
 // Out of a fight, out of the way of what flies at the player or is about
 // to (k_threat.h): the way the route takes it, or standing, against the
-// others (DodgeWay).
+// others (DodgeWay). Riding a lift, about on it, the ride going on (Doom II
+// MAP20: stood still on one 256 by 128, the Cyberdemon's rockets took 1115
+// health in 30 runs).
 static void DodgeMissiles(const player_t *player)
 {
     const k_navstatus_t *nav = K_Nav_GetStatus();
@@ -8653,8 +8750,10 @@ static void DodgeMissiles(const player_t *player)
     boolean walking = nav->state == K_NAV_DRIVING && !K_Nav_Waiting() && K_Nav_CanPause()
                    && path != NULL && nav->target < path->num_points && !holding && !ducking
                    && !wary_waiting;
+    boolean riding = K_Nav_Waiting() && nav->action == K_ACTION_RIDE && !holding && !ducking;
     boolean standing = !walking && (K_Nav_CanPause()
-                                    || (K_Nav_Waiting() && nav->action != K_ACTION_RIDE));
+                                    || (K_Nav_Waiting()
+                                        && (riding || nav->action != K_ACTION_RIDE)));
     k_vec2_t velocity = { 0.0, 0.0 };
     k_threathit_t hit;
     boolean on_way;
@@ -8674,7 +8773,10 @@ static void DodgeMissiles(const player_t *player)
         velocity.y = (path->points[nav->target].y - me.y) / length * K_Nav_Tuning()->max_speed;
     }
 
+    riding_sector = riding ? (int) (player->mo->subsector->sector - sectors) : -1;
     best = DodgeWay(player, velocity, walking, dodging_missile ? missile_way : -1, &hit, &on_way);
+    on_way |= riding;
+    riding_sector = -1;
 
     if (best < 0)
     {
@@ -8686,8 +8788,9 @@ static void DodgeMissiles(const player_t *player)
     {
         if (on_way)
         {
-            K_Log(K_LOG_COMBAT, K_LOG_INFO, "sidestepping the %s - on the way still",
-                  hit.name != NULL ? hit.name : "projectile");
+            K_Log(K_LOG_COMBAT, K_LOG_INFO, "sidestepping the %s - %s",
+                  hit.name != NULL ? hit.name : "projectile",
+                  riding ? "on the lift still" : "on the way still");
         }
         else
         {
@@ -10730,6 +10833,470 @@ static void UpdatePeek(const player_t *player)
     }
 }
 
+// Whether one of the pair fights the other.
+static boolean GiantFights(const mobj_t *mo, const mobj_t *other)
+{
+    return mo->target == other && other->health > 0;
+}
+
+// Whether two monsters (by their places in this tic's list) are a pair
+// (GIANT_*).
+static boolean GiantPair(int i, int k)
+{
+    const k_monster_t *a = &monsters[i], *b = &monsters[k];
+
+    return Kind(a->type)->cost >= HARD_ONE && Kind(b->type)->cost >= HARD_ONE
+        && a->type != b->type && a->type != MT_VILE && b->type != MT_VILE
+        && a->health > 0 && b->health > 0
+        && a->distance <= GIANT_REACH && b->distance <= GIANT_REACH
+        && (a->visible || b->visible) && K_Sight_Things(monster_mobjs[i], monster_mobjs[k]);
+}
+
+static void DropGiants(const char *why, int skip_tics)
+{
+    if (giants_mo[0] == NULL)
+    {
+        return;
+    }
+
+    K_Log(K_LOG_COMBAT, K_LOG_INFO, "the two giants are fought as any again - %s", why);
+    giants_mo[0] = giants_mo[1] = NULL;
+    giants_spotted = false;
+    num_giant_spots = 0;
+    giants_skip_until = leveltime + skip_tics;
+}
+
+// How far off, in degrees, a spot is from the line of one of the pair
+// through the other, seen from the one.
+static double GiantsOff(const k_monster_t *from, const k_monster_t *other, k_vec2_t at)
+{
+    return fabs(Wrap(atan2(at.y - from->at.y, at.x - from->at.x)
+                     - atan2(other->at.y - from->at.y, other->at.x - from->at.x)))
+         * 180.0 / K_PI;
+}
+
+// What a spot on the floor at `floor` is worth more to stand at than one
+// with this much less to walk to: to bait the pair, where the shots of one
+// that is awake, or will be, go through the other (GIANT_*), 1e30 if nowhere
+// near; once they fight, out of the way of their shots, and far from both.
+static double GiantsCost(const k_monster_t *const *two, k_vec2_t at, double floor)
+{
+    double best = giants_fighting ? 0.0 : 1e30;
+    int k;
+
+    for (k = 0; k < 2; ++k)
+    {
+        const k_monster_t *from = two[k], *other = two[1 - k];
+        double off = GiantsOff(from, other, at);
+        double away = Distance(at, from->at), between = Distance(from->at, other->at);
+        boolean seen = K_Sight_Check(from->at.x, from->at.y, from->z + from->height * 0.75, at.x,
+                                     at.y, floor, floor + PLAYER_HEIGHT);
+
+        if (giants_fighting)
+        {
+            best += seen ? GIANT_SEEN : 0.0;
+            best += seen && off < GIANT_CLEAR ? GIANT_LINE : 0.0;
+            best += SDL_max(0.0, GIANT_NEAR - away) * GIANT_CLOSE;
+        }
+        else if ((from->awake || !other->awake) && seen && away > between
+              && Distance(at, other->at) >= GIANT_LEAST
+              && floor >= SDL_max(from->z, other->z) - GIANT_LEVEL)
+        {
+            double wide = atan2(other->radius, SDL_max(between, 1.0)) * 180.0 / K_PI
+                        + (from->hitscan ? GIANT_SPREAD : 0.0);
+            double gun = from->z + (from->hitscan ? from->height * 0.5 + 8.0 : 32.0);
+            double height = gun + (floor + PLAYER_HEIGHT * 0.5 - gun) * between / away;
+            double cost = off * GIANT_DEGREE + (from->hitscan ? 0.0 : GIANT_ROCKETS)
+                        + SDL_max(0.0, GIANT_NEAR - Distance(at, other->at)) * GIANT_CLOSE;
+
+            if (off <= wide && height > other->z && height < other->z + other->height)
+            {
+                best = SDL_min(best, cost);
+            }
+        }
+    }
+
+    return best;
+}
+
+// Keeps a spot no walk leads to among the best for the brain to go to
+// (GIANT_APART), by what it costs.
+static void OfferGiantSpot(k_vec2_t at, double cost)
+{
+    int k;
+
+    for (k = 0; k < num_giant_spots && Distance(giant_spots[k], at) >= GIANT_APART; ++k)
+    {
+    }
+
+    if (k == num_giant_spots && num_giant_spots < MAX_GIANT_SPOTS)
+    {
+        ++num_giant_spots;
+    }
+    else if (k == num_giant_spots || giant_costs[k] <= cost)
+    {
+        if (k < num_giant_spots || giant_costs[--k] <= cost)
+        {
+            return;
+        }
+    }
+
+    for (; k > 0 && giant_costs[k - 1] > cost; --k)
+    {
+        giant_spots[k] = giant_spots[k - 1];
+        giant_costs[k] = giant_costs[k - 1];
+    }
+
+    giant_spots[k] = at;
+    giant_costs[k] = cost;
+}
+
+// The spot to stand at with the pair (GiantsCost), the nearest to walk to
+// counting most, through open crossings, over no floor that hurts unless
+// the player stands on one; the way there. With none, those for the brain.
+static boolean FindGiantsSpot(const player_t *player, const k_monster_t *const *two)
+{
+    const k_map_t *map = K_Map_Get();
+    const k_graph_t *graph = K_Graph_Get();
+    k_vec2_t me = { ToMap(player->mo->x), ToMap(player->mo->y) };
+    boolean hurts = K_Map_FloorDamage((int) (player->mo->subsector->sector - sectors)) > 0.0;
+    int start = K_Map_CellAt(me.x, me.y), best = -1, num_open = 0, cell, i, k, a, d;
+    double best_score = GiantsCost(two, me, ToMap(player->mo->floorz));
+    k_vec2_t best_at = me;
+
+    num_giant_spots = 0;
+
+    if (start < 0 || graph->generation != map->generation)
+    {
+        return false;
+    }
+
+    GrowCover(map->num_cells);
+
+    for (i = 0; i < map->num_cells; ++i)
+    {
+        cover_distance[i] = 1e30;
+    }
+
+    cover_distance[start] = 0.0;
+    cover_entry[start] = me;
+    cover_from[start] = -1;
+    cover_open[num_open++] = start;
+
+    while (num_open > 0)
+    {
+        int nearest = 0;
+
+        for (i = 1; i < num_open; ++i)
+        {
+            if (cover_distance[cover_open[i]] < cover_distance[cover_open[nearest]])
+            {
+                nearest = i;
+            }
+        }
+
+        cell = cover_open[nearest];
+        cover_open[nearest] = cover_open[--num_open];
+
+        for (k = 0; k < graph->link_count[cell]; ++k)
+        {
+            const k_link_t *link = &graph->links[graph->first_link[cell] + k];
+            const k_portal_t *portal = &graph->portals[link->portal];
+            int next = link->neighbor;
+            k_vec2_t entry;
+            double distance;
+
+            if (portal->jump >= 0 || portal->teleport_from >= 0
+             || !CrossAt(portal, NULL, 0, &entry))
+            {
+                continue;
+            }
+
+            distance = cover_distance[cell] + Distance(cover_entry[cell], entry);
+
+            // Nor down where there is no way back up.
+            if (distance >= cover_distance[next] || distance > GIANT_WALK
+             || K_Graph_CanCross(link->portal, cell) != K_CROSS_OPEN
+             || K_Map_CellFloor(next) < K_Map_CellFloor(cell) - MAX_CLIMB
+             || (!hurts && CellHurts(next)))
+            {
+                continue;
+            }
+
+            if (cover_distance[next] >= 1e30)
+            {
+                cover_open[num_open++] = next;
+            }
+
+            cover_distance[next] = distance;
+            cover_entry[next] = entry;
+            cover_from[next] = cell;
+        }
+    }
+
+    // All round each of the two, out to GIANT_REACH.
+    for (k = 0; k < 2; ++k)
+    {
+        for (a = 0; a < GIANT_ANGLES; ++a)
+        {
+            double angle = a * 2.0 * K_PI / GIANT_ANGLES;
+
+            for (d = 1; d * GIANT_STEP <= GIANT_REACH; ++d)
+            {
+                k_vec2_t at = { two[k]->at.x + cos(angle) * GIANT_STEP * d,
+                                two[k]->at.y + sin(angle) * GIANT_STEP * d };
+                double floor, walk, score;
+
+                cell = K_Map_CellAt(at.x, at.y);
+
+                if (cell < 0)
+                {
+                    continue;
+                }
+
+                floor = K_Map_CellFloor(cell);
+
+                if (cover_distance[cell] >= 1e30)
+                {
+                    if (best_score >= 1e30 && !CellHurts(cell)
+                     && Steppable(at, floor, false, EDGE_MARGIN)
+                     && (score = GiantsCost(two, at, floor)) < 1e30)
+                    {
+                        OfferGiantSpot(at, score + Distance(me, at));
+                    }
+
+                    continue;
+                }
+
+                walk = cover_distance[cell] + Distance(cover_entry[cell], at);
+
+                if (walk >= best_score || !Steppable(at, floor, hurts, EDGE_MARGIN))
+                {
+                    continue;
+                }
+
+                score = walk + GiantsCost(two, at, floor);
+
+                if (score < best_score)
+                {
+                    best_score = score;
+                    best_at = at;
+                    best = cell;
+                }
+            }
+        }
+    }
+
+    if (best_score >= 1e30)
+    {
+        return false;
+    }
+
+    num_giant_spots = 0;
+
+    // The way there, back from the spot, then turned round.
+    giants_num_points = 0;
+    giants_next = 0;
+    giants_points[giants_num_points++] = best_at;
+
+    for (cell = best; cell >= 0 && cover_from[cell] >= 0; cell = cover_from[cell])
+    {
+        if (giants_num_points == GIANT_POINTS)
+        {
+            return false;
+        }
+
+        giants_points[giants_num_points++] = cover_entry[cell];
+    }
+
+    for (i = 0; i < giants_num_points / 2; ++i)
+    {
+        k_vec2_t swap = giants_points[i];
+
+        giants_points[i] = giants_points[giants_num_points - 1 - i];
+        giants_points[giants_num_points - 1 - i] = swap;
+    }
+
+    return true;
+}
+
+// Each tic, before the target is chosen: the two giants set on each other
+// (GIANT_*) - found, baited, fighting, or over - and the spot to stand at,
+// looked for every GIANT_REPLAN.
+static void UpdateGiants(const player_t *player)
+{
+    const k_monster_t *two[2];
+    boolean fighting;
+    int i, k, health;
+
+    if (giant_left != NULL && IndexOf(giant_left) < 0)
+    {
+        giant_left = NULL;
+    }
+
+    if (giants_mo[0] == NULL)
+    {
+        if (leveltime < giants_skip_until || K_Combat_Invulnerable())
+        {
+            return;
+        }
+
+        for (i = 0; i < num_monsters && giants_mo[0] == NULL; ++i)
+        {
+            for (k = i + 1; k < num_monsters && giants_mo[0] == NULL; ++k)
+            {
+                if (GiantPair(i, k))
+                {
+                    giants_mo[0] = monster_mobjs[i];
+                    giants_mo[1] = monster_mobjs[k];
+                }
+            }
+        }
+
+        if (giants_mo[0] == NULL)
+        {
+            return;
+        }
+
+        giants_fighting = false;
+        giants_spotted = false;
+        giants_tics = 0;
+        giants_none = 0;
+        giants_health = 0;
+        giants_health_tic = leveltime;
+        giants_fought = 0;
+        giants_plan_tic = -GIANT_REPLAN;
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, "the %s and the %s, both here - not shot at, to have "
+              "them fight each other", Kind(giants_mo[0]->type)->name,
+              Kind(giants_mo[1]->type)->name);
+    }
+
+    i = IndexOf(giants_mo[0]);
+    k = IndexOf(giants_mo[1]);
+
+    if (i < 0 || k < 0)
+    {
+        giant_left = i >= 0 ? giants_mo[0] : k >= 0 ? giants_mo[1] : NULL;
+        giant_left_type = i >= 0 ? monsters[i].type : k >= 0 ? monsters[k].type : -1;
+        DropGiants(i < 0 && k < 0 ? "both are dead" : "one of them is dead", 0);
+        return;
+    }
+
+    two[0] = &monsters[i];
+    two[1] = &monsters[k];
+    fighting = GiantFights(giants_mo[0], giants_mo[1]) || GiantFights(giants_mo[1], giants_mo[0]);
+
+    if (fighting)
+    {
+        giants_fought = leveltime;
+    }
+
+    // Lost from one tic to the next as one turns: GIANT_LINGER.
+    fighting = fighting || (giants_fighting && leveltime - giants_fought < GIANT_LINGER);
+    health = two[0]->health + two[1]->health;
+
+    if (fighting != giants_fighting)
+    {
+        K_Log(K_LOG_COMBAT, K_LOG_INFO, fighting ? "the %s (%d health) and the %s (%d) fight each "
+              "other - kept out of it" : "the %s (%d health) and the %s (%d) no longer fight each "
+              "other", two[0]->name, two[0]->health, two[1]->name, two[1]->health);
+        giants_fighting = fighting;
+        giants_tics = 0;
+        giants_plan_tic = -GIANT_REPLAN;
+        giants_health_tic = leveltime;
+    }
+
+    if (health != giants_health)
+    {
+        giants_health = health;
+        giants_health_tic = leveltime;
+    }
+
+    if (giants_fighting && leveltime - giants_health_tic > GIANT_IDLE)
+    {
+        DropGiants("they do not hurt each other", GIANT_SKIP);
+    }
+    else if (!giants_fighting && giants_tics > GIANT_MOST)
+    {
+        DropGiants("they did not turn on each other", GIANT_SKIP);
+    }
+    else if (two[0]->distance > GIANT_REACH * 1.5 && two[1]->distance > GIANT_REACH * 1.5)
+    {
+        DropGiants("left behind", 0);
+    }
+    else if (leveltime - giants_plan_tic >= GIANT_REPLAN)
+    {
+        boolean was = giants_spotted;
+
+        giants_plan_tic = leveltime;
+        giants_spotted = FindGiantsSpot(player, two);
+        giants_none = giants_spotted || num_giant_spots > 0 ? 0 : giants_none + 1;
+
+        if (giants_spotted && (!was || giants_health_tic == leveltime))
+        {
+            K_Log(K_LOG_COMBAT, K_LOG_INFO, "to (%.0f,%.0f), %s",
+                  giants_points[giants_num_points - 1].x, giants_points[giants_num_points - 1].y,
+                  giants_fighting ? "out of their way"
+                  : "where the shots of one go through the other");
+        }
+    }
+
+    // Nowhere for a while: not just their floor still coming down (MAP20).
+    if (giants_none >= GIANT_NONE)
+    {
+        DropGiants("no spot to set them on each other from", GIANT_NO_WAY);
+    }
+
+    giants_tics += giants_mo[0] != NULL;
+}
+
+// The step to the spot the pair is baited from, or their fight sat out at
+// (GIANT_*), instead of the fight's own: on the way there, or there, unless
+// something flying would hit it (DodgeWay).
+static void GiantsMove(const player_t *player)
+{
+    k_vec2_t me = { ToMap(player->mo->x), ToMap(player->mo->y) };
+    k_vec2_t velocity = { 0.0, 0.0 };
+    k_threathit_t hit;
+    boolean on_way;
+    double distance;
+
+    StopHold(NULL);
+    StopLedgeHold("two giants to set on each other", 0);
+
+    if (retreating)
+    {
+        StopRetreat("two giants to set on each other");
+    }
+
+    StopDuck("two giants to set on each other");
+
+    while (giants_next < giants_num_points - 1
+        && Distance(me, giants_points[giants_next]) < DUCK_WAYPOINT)
+    {
+        ++giants_next;
+    }
+
+    distance = Distance(me, giants_points[giants_next]);
+
+    if (distance > (giants_next < giants_num_points - 1 ? 1.0 : DUCK_WAYPOINT))
+    {
+        velocity.x = (giants_points[giants_next].x - me.x) / distance * DODGE_SPEED;
+        velocity.y = (giants_points[giants_next].y - me.y) / distance * DODGE_SPEED;
+    }
+
+    battle_way = K_Threat_Count() > 0
+               ? DodgeWay(player, velocity, false, battle_way, &hit, &on_way) : -1;
+
+    if (battle_way >= 0)
+    {
+        velocity.x = cos(battle_way * 2.0 * K_PI / MOVE_WAYS) * DODGE_SPEED;
+        velocity.y = sin(battle_way * 2.0 * K_PI / MOVE_WAYS) * DODGE_SPEED;
+    }
+
+    move = velocity;
+}
+
 void K_Combat_Reset(void)
 {
     int i;
@@ -10837,6 +11404,11 @@ void K_Combat_Reset(void)
     avoid_tics = 0;
     avoid_seen = 0;
     blocker_mo = NULL;
+    giants_mo[0] = giants_mo[1] = NULL;
+    giants_spotted = false;
+    num_giant_spots = 0;
+    giant_left = NULL;
+    giants_skip_until = 0;
     passed_mo = NULL;
     passed_until = 0;
     num_barrels = 0;
@@ -10992,6 +11564,7 @@ void K_Combat_Tick(int driving)
         UpdateDaring(player);
         UpdateBlocker(me);
         UpdateMinefield(me);
+        UpdateGiants(player);
         UpdateVolley(player);
         ChooseTarget(player);
         CountMisses(player);
@@ -11001,12 +11574,21 @@ void K_Combat_Tick(int driving)
         UpdateAvoid();
         UpdatePeek(player);
         UpdateBattle(player);
-        UpdateRetreat(player);
-        UpdateDodge(player);
-        UpdateHold(player);
-        UpdateLedgeHold(player);
-        UpdateDuck(player);
-        UpdateWary(player);
+
+        if (battle && giants_spotted)
+        {
+            UpdateDodge(player);
+            GiantsMove(player);
+        }
+        else
+        {
+            UpdateRetreat(player);
+            UpdateDodge(player);
+            UpdateHold(player);
+            UpdateLedgeHold(player);
+            UpdateDuck(player);
+            UpdateWary(player);
+        }
     }
     else
     {
@@ -11050,6 +11632,11 @@ void K_Combat_Tick(int driving)
         M_snprintf(status.text, sizeof(status.text), "keeping off the %s, %.0f units - beyond "
                    "what the player holds%s", monsters[avoid].name, monsters[avoid].distance,
                    retreating ? ", hiding" : "");
+    }
+    else if (battle && giants_spotted)
+    {
+        M_StringCopy(status.text, giants_fighting ? "letting the two giants fight it out"
+                     : "setting the two giants on each other", sizeof(status.text));
     }
     else if (battle)
     {
@@ -12147,6 +12734,40 @@ int K_Combat_BlastsPending(double x, double y, double reach)
     }
 
     return count;
+}
+
+int K_Combat_Giants(void)
+{
+    return giants_mo[0] != NULL;
+}
+
+int K_Combat_GiantSpots(const k_vec2_t **spots, const double **costs)
+{
+    *spots = giant_spots;
+    *costs = giant_costs;
+    return num_giant_spots;
+}
+
+double K_Combat_GiantDistance(double x, double y)
+{
+    k_vec2_t at = { x, y };
+    double nearest = 1e30;
+    int i;
+
+    for (i = 0; i < num_monsters; ++i)
+    {
+        if (monster_mobjs[i] == giants_mo[0] || monster_mobjs[i] == giants_mo[1])
+        {
+            nearest = SDL_min(nearest, Distance(at, monsters[i].at));
+        }
+    }
+
+    return nearest;
+}
+
+void K_Combat_NoGiantSpot(void)
+{
+    DropGiants("no way to a spot to set them on each other from", GIANT_NO_WAY);
 }
 
 void K_Combat_LogSummary(void)
