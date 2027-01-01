@@ -5225,6 +5225,39 @@ static void OrderFixCandidates(k_vec2_t start, k_vec2_t spot, int count)
     }
 }
 
+// Whether a way on is up off a floor that has to come down for it: the sector
+// past the portal, too high to step onto, brought down to a step above the
+// cell before it - and the floor the way goes on to from there then out of
+// reach. Down there the player would be as shut in as before (Doom II MAP08:
+// the pit by the exit, its pillars level with the way out, sinking).
+static boolean LoweredTooFar(const k_path_t *path, int portal, int sector)
+{
+    const k_map_t *map = K_Map_Get();
+    double low;
+    int i, k;
+
+    for (i = 0; i < path->num_cells - 1 && path->portals[i] != portal; ++i);
+
+    if (i >= path->num_cells - 1 || portal < 0
+     || map->subsectors[map->cells[path->cells[i + 1]].subsector].sector != sector
+     || K_Graph_CanCross(portal, path->cells[i]) != K_CROSS_STEP)
+    {
+        return false;
+    }
+
+    low = K_Map_CellFloor(path->cells[i]) + STEP_UP;
+
+    for (k = i + 2; k < path->num_cells; ++k)
+    {
+        if (map->subsectors[map->cells[path->cells[k]].subsector].sector != sector)
+        {
+            return K_Map_CellFloor(path->cells[k]) > low + STEP_UP;
+        }
+    }
+
+    return false;
+}
+
 // The way out of a spot (from it on to `to`): open; shut where a switch or
 // walk-over line opens it (RouteFix; no key, no barrel) - one of whose spots
 // the player reaches from the spot (inside), or none of them but one from
@@ -5248,7 +5281,7 @@ static wayout_t WayOut(k_vec2_t spot, k_vec2_t to, k_vec2_t start, int start_cel
     if (out_probe.result != K_PATH_BLOCKED
      || !RouteFix(&out_probe, &type, &param, &want, &portal, &from, &later, &key_door)
      || type != GOAL_TRIGGER || key_door >= 0 || !Allowed(GOAL_TRIGGER, param)
-     || Futile(param))
+     || Futile(param) || LoweredTooFar(&out_probe, portal, param))
     {
         return WAY_OUT_SHUT;
     }
@@ -6590,6 +6623,16 @@ static boolean ConsiderPlaces(goal_t *goal)
                 SetPlaceAside(order[k]);
             }
 
+            continue;
+        }
+
+        // An area the route goes through anyway is explored on the way: a goal
+        // of its own would end in the middle of it, and the route be planned
+        // again there (Doom II MAP08: on a pillar sinking by the exit, half a
+        // second lost, the next one out of reach by then).
+        if (place->sector < 0 && detour < 1.0 && place->in_area >= 0
+         && place->in_area < marks_size && route_marks[place->in_area] == route_stamp)
+        {
             continue;
         }
 
@@ -8662,10 +8705,21 @@ static void StayForBossEnding(void)
     }
 }
 
+// Whether the floor the player stands on is on its way down for good.
+static boolean OnSinkingFloor(void)
+{
+    const k_map_t *map = K_Map_Get();
+    k_pose_t pose;
+
+    return K_Map_GetPlayer(&pose) && pose.onground && pose.cell >= 0
+        && K_Graph_FloorSinking(map->subsectors[map->cells[pose.cell].subsector].sector);
+}
+
 void K_Brain_Tick(void)
 {
     goal_t *goal;
     const k_item_t *item;
+    boolean jumping;
     int telefrag, i;
 
     health_ring[leveltime % FALL_TICS] = (int) K_Map_PlayerHealth();
@@ -8851,7 +8905,13 @@ void K_Brain_Tick(void)
         return;
     }
 
-    if (goal->type == GOAL_PLACE && PlaceDone(goal->param))
+    // No goal ends or changes in the middle of a jump: planned again in the
+    // air, the route starts from the floor below (Doom II MAP08: the place
+    // looked for seen on the way to the first of the pillars that sink, the
+    // bot stopped, went down with it and died on the floor that hurts).
+    jumping = goal->planned && K_Nav_Jumping();
+
+    if (!jumping && goal->type == GOAL_PLACE && PlaceDone(goal->param))
     {
         DoneGoal(places[goal->param].sector >= 0 ? "found it" : "been there");
         return;
@@ -8865,9 +8925,12 @@ void K_Brain_Tick(void)
         place_check_tic = 0;
     }
 
-    if (BreakSlowLoop() || DoneIfOpen(goal) || ConsiderHeldUp(goal) || ConsiderChase() || ConsiderFallBack()
-     || ConsiderWayBack(goal) || ConsiderTelefrag(goal) || ConsiderItems(goal)
-     || ConsiderCrush(goal) || ConsiderPlaces(goal) || ConsiderChained(goal))
+    // Nor a detour from a floor that sinks under it: on while it is high enough.
+    if (!jumping && !(goal->planned && OnSinkingFloor())
+     && (BreakSlowLoop() || DoneIfOpen(goal) || ConsiderHeldUp(goal) || ConsiderChase()
+      || ConsiderFallBack() || ConsiderWayBack(goal) || ConsiderTelefrag(goal)
+      || ConsiderItems(goal) || ConsiderCrush(goal) || ConsiderPlaces(goal)
+      || ConsiderChained(goal)))
     {
         return;
     }

@@ -194,6 +194,10 @@ void K_Nav_BuildPlainCommand(int tic, double vx, double vy, const double *aim,
 // pausing there gives the action up, to be begun again when resumed.
 int K_Nav_Waiting(void);
 
+// Running up for a jump, in the air, or stepping onto a floor that sinks: a
+// route given up now ends beside the landing, or over the gap.
+int K_Nav_Jumping(void);
+
 // Stuck at the same spot again, trying each way in turn or going to a spot
 // nearby first (the stuck ladder's wiggle and escape).
 int K_Nav_Unsticking(void);

@@ -289,6 +289,9 @@
 // up to ACTION_TURN degrees a tic, and holds the spot while waiting.
 #define ACTION_DISTANCE 24.0
 #define USE_REACH 60.0
+// Up against a line (HeldAtLine): the corner of the player's box, 22.6 off its
+// middle, and a little.
+#define HELD_REACH 26.0
 
 // How far a hitscan attack reaches (p_local.h): MELEERANGE for the fist and
 // the chainsaw, MISSILERANGE for bullets; a little less, to be sure.
@@ -2747,6 +2750,23 @@ static void StartAction(k_crossing_t crossing, int r)
         ny = -ny;
     }
 
+    // A sliver along the line has its middle on it: the side its sector is on.
+    if (portal->line >= 0
+     && fabs((inside.x - middle.x) * nx + (inside.y - middle.y) * ny) < 1.0
+     && map->lines[portal->line].front_sector != map->lines[portal->line].back_sector)
+    {
+        const k_line_t *line = &map->lines[portal->line];
+        double side = line->front_sector == map->subsectors[map->cells[from].subsector].sector
+                    ? 1.0 : -1.0;
+        double dx = line->v2.x - line->v1.x, dy = line->v2.y - line->v1.y;
+
+        if ((nx * dy - ny * dx) * side < 0.0)
+        {
+            nx = -nx;
+            ny = -ny;
+        }
+    }
+
     memset(&action, 0, sizeof(action));
     action.kind = crossing == K_CROSS_DOOR ? K_ACTION_DOOR
                 : crossing == K_CROSS_LIFT ? K_ACTION_LIFT
@@ -3305,6 +3325,40 @@ static boolean WayOffBelow(int r)
     return false;
 }
 
+// Whether the player is up against the line of a shut door or a raised lift
+// that the route gets to further on, with its own sector's floor alone
+// between: worked from here. The waypoint before it can lie on that very line,
+// where the player's box cannot go while it is shut (Doom II MAP16: a sliver
+// of floor along line 599, the way out of the BFG's closet, its waypoint 25
+// units off - driven at for good, the lift never called).
+static boolean HeldAtLine(k_vec2_t at, int r, k_crossing_t crossing)
+{
+    const k_portal_t *portal = &K_Graph_Get()->portals[path.portals[r]];
+    int i;
+
+    if (action.kind != K_ACTION_NONE)
+    {
+        return action.route_cell == r;
+    }
+
+    if ((crossing != K_CROSS_DOOR && crossing != K_CROSS_LIFT) || portal->line < 0
+     || portal->jump >= 0
+     || LineDistance(at, &K_Map_Get()->lines[portal->line]) > HELD_REACH)
+    {
+        return false;
+    }
+
+    for (i = SDL_max(status.route_cell, 0); i < r; ++i)
+    {
+        if (RouteSector(i) != RouteSector(r))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 // Works the door or lift at the next crossing that is not open, if the
 // player has got to it. Returns false if the route was replaced or failed.
 static boolean UpdateAction(k_vec2_t at, double speed)
@@ -3384,7 +3438,7 @@ static boolean UpdateAction(k_vec2_t at, double speed)
         return Replan(at, why);
     }
 
-    if (status.target < ExitPoint(r))
+    if (status.target < ExitPoint(r) && !HeldAtLine(at, r, crossing))
     {
         return true;
     }
@@ -3880,11 +3934,35 @@ static boolean Sinking(const k_pose_t *pose)
         && K_Graph_FloorSinking(map->subsectors[map->cells[pose->cell].subsector].sector);
 }
 
+// Whether the floor the route goes on to next is sinking, the player not on
+// it yet: over a gap narrower than its box, it still stands on the ledge
+// before it (Doom II MAP08, onto the first pillar).
+static boolean SinkingNext(const k_pose_t *pose)
+{
+    int r;
+
+    if (Sinking(pose))
+    {
+        return false;
+    }
+
+    for (r = SDL_max(status.route_cell, 0); r <= status.route_cell + 1 && r < path.num_cells; ++r)
+    {
+        if (K_Graph_FloorSinking(RouteSector(r))
+         && fabs(CellFloor(path.cells[r]) - pose->floor) <= MAX_CLIMB)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Landed: stop first, unless the floor is sinking, when stopping would
 // leave the next jump too high to make.
 static void Settle(const k_pose_t *pose)
 {
-    jump_phase = Sinking(pose) ? JUMP_NONE : JUMP_SETTLE;
+    jump_phase = Sinking(pose) || SinkingNext(pose) ? JUMP_NONE : JUMP_SETTLE;
     settle_tics = 0;
 }
 
@@ -5259,6 +5337,16 @@ int K_Nav_Waiting(void)
 {
     return status.state == K_NAV_DRIVING && action.kind != K_ACTION_NONE
         && action.phase != PHASE_APPROACH && jump_phase == JUMP_NONE;
+}
+
+int K_Nav_Jumping(void)
+{
+    k_pose_t pose;
+
+    return status.state == K_NAV_DRIVING && !paused && action.kind == K_ACTION_NONE
+        && jump_hold < 0
+        && (jump_phase == JUMP_RUNUP || jump_phase == JUMP_AIR
+            || (K_Map_GetPlayer(&pose) && SinkingNext(&pose)));
 }
 
 int K_Nav_Unsticking(void)
